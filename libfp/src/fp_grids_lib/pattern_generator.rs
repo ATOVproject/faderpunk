@@ -25,13 +25,13 @@ use crate::fp_grids_lib::utils::{u8_mix, u8_u8_mul_shift8, Random};
 use crate::utils::euclidean_pattern;
 
 /*
-* Terminology:
-*
-* "Part":        "Voices" of generated sequence (e.g. BD/SD/HH for Drum mode)
-* "Beat":        (e.g., quarter notes based on sequence_step).
-* "Pulses":      Length of each gate (in 24ppqn, if not in gate mode)
-* "Step":        Sequence step 0 - 31
-*/
+ * Terminology:
+ *
+ * "Part":        "Voices" of generated sequence (e.g. BD/SD/HH for Drum mode)
+ * "Beat":        (e.g., quarter notes based on sequence_step).
+ * "Pulses":      Length of each gate (in 24ppqn, if not in gate mode)
+ * "Step":        Sequence step 0 - 31
+ */
 
 const K_PULSE_DURATION: u8 = 8; // 8 ticks of the main 24 ppqn clock
 
