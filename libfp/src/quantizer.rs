@@ -146,9 +146,7 @@ impl Quantizer {
         // Fill any remaining slots with the last note (highest)
         if codebook_idx > 0 {
             let last_note = self.codebook[codebook_idx - 1];
-            for i in codebook_idx..CODEBOOK_SIZE {
-                self.codebook[i] = last_note;
-            }
+            self.codebook[codebook_idx..CODEBOOK_SIZE].fill(last_note);
         }
 
         // Sort the codebook for binary search
