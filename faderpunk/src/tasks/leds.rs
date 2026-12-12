@@ -429,14 +429,12 @@ async fn startup_animation(leds: &mut LedProcessor) {
             if event_type < 166 {
                 let color_idx = (RoscRng::next_u8() as usize) % palette.len();
                 let color = palette[color_idx];
-                for i in start..(start + len).min(NUM_LEDS) {
-                    leds.buffer[i] = color;
-                }
+                leds.buffer[start..(start + len).min(NUM_LEDS)].fill(color);
             } else {
                 // ~35% chance of a white static glitch
-                for i in start..(start + len).min(NUM_LEDS) {
+                for led in &mut leds.buffer[start..(start + len).min(NUM_LEDS)] {
                     let val = 128 + (RoscRng::next_u8() % 128);
-                    leds.buffer[i] = RGB8 {
+                    *led = RGB8 {
                         r: val,
                         g: val,
                         b: val,

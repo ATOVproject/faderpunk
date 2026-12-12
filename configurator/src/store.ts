@@ -40,14 +40,11 @@ const RESYNC_RETRY_DELAY_MS = 2000;
 const RESYNC_MAX_ATTEMPTS = 5;
 
 const makeEmptyLayout = (): AppLayout =>
-  Array.from(
-    { length: 16 },
-    (_, i): AppSlot => ({
-      id: i,
-      app: null,
-      startChannel: i,
-    }),
-  );
+  Array.from({ length: 16 }, (_, i): AppSlot => ({
+    id: i,
+    app: null,
+    startChannel: i,
+  }));
 
 // All deployments (/1.9, /beta, /simulator, …) share one gh-pages origin and
 // thus one localStorage, so the key is namespaced by deploy path.
