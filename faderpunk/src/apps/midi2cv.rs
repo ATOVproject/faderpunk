@@ -197,6 +197,8 @@ pub async fn run(
 
     let offset_glob = app.make_global(0);
     let pitch_glob = app.make_global(0);
+    // Velocity mode: latest velocity received, so unmuting can restore the output.
+    let last_vel_glob = app.make_global(0_u16);
     let glide_active_glob = app.make_global(false);
     let glide_coeff_glob = app.make_global(fader_to_slide_coeff(storage.query(|s| s.alt_layer_val)));
     let buttons = app.use_buttons();
@@ -240,6 +242,27 @@ pub async fn run(
                 jack.set_value(0);
                 leds.unset(0, Led::Top);
             }
+        }
+    };
+
+    // Velocity mode holds its output between notes, so mute and unmute have to
+    // update it directly: 0 V while muted, the latest velocity once unmuted.
+    let sync_velocity_output = |muted: bool| {
+        if mode != 3 {
+            return;
+        }
+        if muted {
+            jack.set_value(0);
+            leds.unset(0, Led::Top);
+        } else {
+            let vel_out = last_vel_glob.get();
+            jack.set_value(vel_out);
+            leds.set(
+                0,
+                Led::Top,
+                led_color,
+                Brightness::Custom((vel_out / 16) as u8),
+            );
         }
     };
 
@@ -361,10 +384,7 @@ pub async fn run(
             } else {
                 leds.set(0, Led::Button, led_color, LED_BRIGHTNESS);
             }
-            if mode == 3 {
-                jack.set_value(0);
-                leds.unset(0, Led::Top);
-            }
+            sync_velocity_output(muted);
         }
     };
 
@@ -447,7 +467,7 @@ pub async fn run(
                             2 => {
                                 if !muted_glob.get() {
                                     let vel_out = if gate_vel {
-                                        (scale_bits_7_12(vel) as u32 * 3685 / 4095 + 410) as u16
+                                        scale_bits_7_12(vel)
                                     } else {
                                         4095
                                     };
@@ -459,6 +479,9 @@ pub async fn run(
                                 }
                             }
                             3 => {
+                                // Remember it even while muted, so unmuting restores
+                                // the latest velocity.
+                                last_vel_glob.set(scale_bits_7_12(vel));
                                 let vel_out = if !muted_glob.get() {
                                     scale_bits_7_12(vel)
                                 } else {
@@ -476,7 +499,7 @@ pub async fn run(
                             6 if key == u7::from(note) => {
                                 if !muted_glob.get() {
                                     let vel_out = if gate_vel {
-                                        (scale_bits_7_12(vel) as u32 * 3685 / 4095 + 410) as u16
+                                        scale_bits_7_12(vel)
                                     } else {
                                         4095
                                     };
@@ -539,6 +562,7 @@ pub async fn run(
                     } else {
                         leds.set(0, Led::Button, led_color, LED_BRIGHTNESS);
                     }
+                    sync_velocity_output(muted);
                 }
                 SceneEvent::SaveScene(scene) => storage.save_to_scene(scene).await,
             }
