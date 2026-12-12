@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.8 (2026-12-12)
+
+### Features
+
+- AD Envelope — separate MIDI In and MIDI Out channels (#724)
+
+### Fixes
+
+- libfp + firmware — satisfy rustfmt/clippy from Rust 1.100.1 (#747)
+
 ## 0.10.7 (2026-11-09)
 
 ### Features

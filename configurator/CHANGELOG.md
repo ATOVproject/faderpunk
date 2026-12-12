@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.14.0 (2026-12-12)
+
+### Features
+
+- AD Envelope — separate MIDI In and MIDI Out channels (#724)
+
+### Fixes
+
+- Manual — list Scene before Shift, matching the panel (#744)
+- libfp + firmware — satisfy rustfmt/clippy from Rust 1.100.1 (#747)
+
 ## 1.13.0 (2026-11-09)
 
 ### Features
