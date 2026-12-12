@@ -222,21 +222,20 @@ pub async fn run(
 
         loop {
             match clock.wait_for_event(ClockDivision::_1).await {
-                ClockEvent::Reset => {
+                ClockEvent::Reset | ClockEvent::Stop => {
                     midi.send_note_off(note).await;
                     midi.send_note_off(note2).await;
                     note_on = false;
                     aux_on = false;
                     jack[0].set_low().await;
                     jack[1].set_low().await;
-                }
-                ClockEvent::Stop => {
-                    midi.send_note_off(note).await;
-                    midi.send_note_off(note2).await;
-                    note_on = false;
-                    aux_on = false;
-                    jack[0].set_low().await;
-                    jack[1].set_low().await;
+                    // The gate-off tick that normally clears these never arrives
+                    // once the clock is stopped, so they'd stay lit.
+                    leds.set(0, Led::Bottom, led_color, Brightness::Off);
+                    if glob_latch_layer.get() == LatchLayer::Main {
+                        leds.set(0, Led::Top, led_color, Brightness::Off);
+                        leds.set(1, Led::Top, led_color, Brightness::Off);
+                    }
                 }
                 ClockEvent::Tick(tick) => {
                     let clkn = tick as u32;

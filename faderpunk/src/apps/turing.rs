@@ -279,7 +279,9 @@ pub async fn run(
                     }
                     if gate_out {
                         gate_jack.as_ref().unwrap().set_low().await;
+                        leds.set(0, Led::Top, led_color, Brightness::Off);
                     }
+                    leds.unset(0, Led::Bottom);
                     register = storage.query(|s| s.register_saved);
                 }
                 ClockEvent::Tick(tick) => {
@@ -393,7 +395,9 @@ pub async fn run(
                     }
                     if gate_out {
                         gate_jack.as_ref().unwrap().set_low().await;
+                        leds.set(0, Led::Top, led_color, Brightness::Off);
                     }
+                    leds.unset(0, Led::Bottom);
                 }
                 _ => {}
             }
