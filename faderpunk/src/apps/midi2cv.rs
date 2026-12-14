@@ -24,6 +24,8 @@ pub const CHANNELS: usize = 1;
 pub const PARAMS: usize = 9;
 
 const LED_BRIGHTNESS: Brightness = Brightness::Mid;
+// 1 V: lowest Velocity on Gate level, so a soft note still trips a gate input.
+const GATE_VEL_MIN: u16 = 410;
 
 pub static CONFIG: Config<PARAMS> = Config::new(
     "MIDI to CV",
@@ -467,7 +469,7 @@ pub async fn run(
                             2 => {
                                 if !muted_glob.get() {
                                     let vel_out = if gate_vel {
-                                        scale_bits_7_12(vel)
+                                        scale_bits_7_12(vel).max(GATE_VEL_MIN)
                                     } else {
                                         4095
                                     };
@@ -499,7 +501,7 @@ pub async fn run(
                             6 if key == u7::from(note) => {
                                 if !muted_glob.get() {
                                     let vel_out = if gate_vel {
-                                        scale_bits_7_12(vel)
+                                        scale_bits_7_12(vel).max(GATE_VEL_MIN)
                                     } else {
                                         4095
                                     };
