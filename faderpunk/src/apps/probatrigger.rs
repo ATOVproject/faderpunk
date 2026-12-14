@@ -187,15 +187,14 @@ pub async fn run(
 
         loop {
             match clock.wait_for_event(ClockDivision::_1).await {
-                ClockEvent::Reset => {
+                ClockEvent::Reset | ClockEvent::Stop => {
                     midi.send_note_off(note).await;
                     note_on = false;
                     jack.set_low().await;
-                }
-                ClockEvent::Stop => {
-                    midi.send_note_off(note).await;
-                    note_on = false;
-                    jack.set_low().await;
+                    // The gate-off tick that normally clears these never arrives
+                    // once the clock is stopped, so they'd stay lit.
+                    leds.set(0, Led::Top, led_color, Brightness::Off);
+                    leds.set(0, Led::Bottom, led_color, Brightness::Off);
                 }
                 ClockEvent::Tick(tick) => {
                     let muted = glob_muted.get();
