@@ -210,7 +210,7 @@ pub async fn run(
         leds.set(1, Led::Button, led_color, Brightness::Mid);
     }
 
-    let input = app.make_in_jack(0, range).await;
+    let input = app.make_in_jack(0, Range::_0_10V).await;
     let output = app.make_out_jack(1, range).await;
 
     let (length, mut register) = storage.query(|s| (s.length_saved, s.register_saved));
