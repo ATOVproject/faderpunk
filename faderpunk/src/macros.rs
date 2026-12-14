@@ -64,9 +64,9 @@ macro_rules! register_apps {
         const FPAPP_POOL_BYTES: u32 = 205_952;
         /// Arena::alloc pads each allocation up to the type's alignment
         /// (next_multiple_of), so the raw sum of measured sizes slightly
-        /// under-reports true consumption. All 28 measured types (27
+        /// under-reports true consumption. All 30 measured types (29
         /// built-ins + run_fpapp) align to 8 bytes, so worst case is
-        /// 7 bytes x 28 types = 196 B; rounded up generously.
+        /// 7 bytes x 30 types = 210 B; rounded up generously.
         const SAFETY_MARGIN_BYTES: u32 = 512;
 
         /// Bit i set = built-in app_id i has had a spawn attempted since

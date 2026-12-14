@@ -201,4 +201,20 @@ export const APP_LIBRARY: AppLibraryEntry[] = [
     color: "Cyan",
     icon: "die",
   },
+  {
+    id: 28,
+    name: "ADSR 3ch",
+    description:
+      "ADSR envelope with decay and release on one fader, plus an ASR output",
+    color: "Yellow",
+    icon: "ad-env",
+  },
+  {
+    id: 29,
+    name: "ADSR 4ch",
+    description:
+      "ADSR envelope with a fader for each stage, plus inverted and ASR outputs",
+    color: "Yellow",
+    icon: "ad-env",
+  },
 ];

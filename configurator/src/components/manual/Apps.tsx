@@ -44,8 +44,8 @@ export const Apps = ({ apps }: Props) => (
       together, and the attenuation level is saved per-scene.
     </p>
     <p className="mt-2">
-      This applies to: Control, LFO, LFO+, AD Envelope, Random CC/CV, Random+,
-      Turing, and Panner.
+      This applies to: Control, LFO, LFO+, AD Envelope, ADSR 3ch, ADSR 4ch,
+      Random CC/CV, Random+, Turing, and Panner.
     </p>
     <p className="mt-2">
       A couple of apps handle it differently: <strong>Turing+</strong> dedicates
@@ -85,7 +85,8 @@ export const Apps = ({ apps }: Props) => (
         button 2 mutes Output B)
       </li>
       <li>
-        <strong>Long press (no shift)</strong> — AD Envelope, LFO, LFO+
+        <strong>Long press (no shift)</strong> — AD Envelope, LFO, LFO+, ADSR
+        3ch and ADSR 4ch (ADSR and ASR outputs muted separately)
       </li>
       <li>
         <strong>Shift + long press on button 0 / 2 / 4 / 6</strong> — Sequencer
@@ -162,8 +163,8 @@ export const Apps = ({ apps }: Props) => (
       step-free control.
     </p>
     <p className="mt-2 mb-8">
-      This applies to: Control, LFO, LFO+, AD Envelope, Random CC/CV, Random+,
-      Turing, Turing+, CV2MIDI, Panner, and Automator.
+      This applies to: Control, LFO, LFO+, AD Envelope, ADSR 3ch, ADSR 4ch,
+      Random CC/CV, Random+, Turing, Turing+, CV2MIDI, Panner, and Automator.
     </p>
     <nav aria-label="Jump to an app" className="mb-10">
       <h3 className="mb-3 text-sm font-bold uppercase">Jump to an app</h3>
