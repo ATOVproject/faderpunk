@@ -31,4 +31,6 @@ register_apps!(
     25 => automator @ 38656,
     26 => genseq @ 8280,
     27 => bernoulli @ 12352,
+    28 => adsr_3ch @ 7920,
+    29 => adsr_4ch @ 6464,
 );
