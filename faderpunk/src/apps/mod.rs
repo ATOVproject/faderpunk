@@ -18,7 +18,7 @@ register_apps!(
     12 => slew @ 9920,
     13 => follower @ 10304,
     14 => quantizer @ 10304,
-    15 => midi2cv @ 25088,
+    15 => midi2cv @ 25600,
     16 => cv2midi @ 20992,
     17 => cv2midinote @ 11008,
     18 => clk_div @ 25472,
