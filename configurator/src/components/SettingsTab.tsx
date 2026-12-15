@@ -228,7 +228,7 @@ const buildAuxJackMode = (
     // Default to _24 if for some reason a division isn't provided for ClockOut mode
     return { tag: "ClockOut", value: { tag: divTag ?? "_24" } };
   }
-  return { tag: modeTag as "None" | "ResetOut" };
+  return { tag: modeTag as "None" | "ResetOut" | "RunGateOut" };
 };
 
 const buildMidiOutConfig = (

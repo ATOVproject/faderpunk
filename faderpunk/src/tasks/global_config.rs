@@ -12,7 +12,7 @@ use portable_atomic::Ordering;
 use crate::layout::FORCE_RESPAWN_SIGNAL;
 use crate::storage::store_global_config;
 use crate::tasks::buttons::is_scene_button_pressed;
-use crate::tasks::clock::GLOBAL_SWING;
+use crate::tasks::clock::{CLOCK_RUNNING, CLOCK_RUN_CHANGED, GLOBAL_SWING};
 use crate::tasks::input_handlers::{show_config_top_leds, show_scale_keyboard};
 use crate::tasks::leds::LED_BRIGHTNESS;
 use crate::tasks::max::{MaxCmd, MAX_CHANNEL};
@@ -155,7 +155,26 @@ pub async fn start_global_config(spawner: &Spawner) {
     spawner.spawn(global_config_change()).unwrap();
 }
 
-async fn set_aux_config(aux_port: usize, aux_jack_mode: &AuxJackMode) {
+/// Drives every aux jack in `RunGateOut` mode to the current run state.
+async fn set_run_gates(aux: &[AuxJackMode; 3]) {
+    let mut ports: heapless::Vec<Port, 4> = heapless::Vec::new();
+    for (i, mode) in aux.iter().enumerate() {
+        if matches!(mode, AuxJackMode::RunGateOut) {
+            let _ = ports.push(Port::try_from(17 + i).unwrap());
+        }
+    }
+    if ports.is_empty() {
+        return;
+    }
+    let cmd = if CLOCK_RUNNING.load(Ordering::Relaxed) {
+        MaxCmd::GpoSetHighMany(ports)
+    } else {
+        MaxCmd::GpoSetLowMany(ports)
+    };
+    MAX_CHANNEL.send(cmd).await;
+}
+
+pub(crate) async fn set_aux_config(aux_port: usize, aux_jack_mode: &AuxJackMode) {
     let port = Port::try_from(17 + aux_port).unwrap();
     match aux_jack_mode {
         AuxJackMode::ClockOut(_) | AuxJackMode::ResetOut => {
@@ -166,6 +185,23 @@ async fn set_aux_config(aux_port: usize, aux_jack_mode: &AuxJackMode) {
                     gpo_level: Some(2048),
                 })
                 .await;
+        }
+        AuxJackMode::RunGateOut => {
+            MAX_CHANNEL
+                .send(MaxCmd::ConfigurePort {
+                    port,
+                    mode: Mode::Mode3(ConfigMode3),
+                    gpo_level: Some(2048),
+                })
+                .await;
+            // Configuring a GPO port leaves it high, so set the level the
+            // gate should have right now.
+            let level = if CLOCK_RUNNING.load(Ordering::Relaxed) {
+                MaxCmd::GpoSetHigh { port }
+            } else {
+                MaxCmd::GpoSetLow { port }
+            };
+            MAX_CHANNEL.send(level).await;
         }
         AuxJackMode::None => {
             MAX_CHANNEL
@@ -225,7 +261,15 @@ async fn global_config_change() {
 
     // TODO: Actually find good colors or effects to signal the changes to global config
     loop {
-        let config = receiver.changed().await;
+        // Same task as the aux setup above, so a run-state change can never
+        // interleave with a jack being reconfigured.
+        let config = match select(receiver.changed(), CLOCK_RUN_CHANGED.wait()).await {
+            Either::First(config) => config,
+            Either::Second(()) => {
+                set_run_gates(&old.aux).await;
+                continue;
+            }
+        };
         if config.quantizer.key != old.quantizer.key
             || config.quantizer.tonic != old.quantizer.tonic
         {

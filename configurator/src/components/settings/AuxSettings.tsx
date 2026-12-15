@@ -16,6 +16,7 @@ const auxJackModeItems: AuxJackModeItem[] = [
   { key: "None", value: "None" },
   { key: "ClockOut", value: "Clock out" },
   { key: "ResetOut", value: "Reset out" },
+  { key: "RunGateOut", value: "Run gate out" },
 ];
 
 interface DivisionItem {

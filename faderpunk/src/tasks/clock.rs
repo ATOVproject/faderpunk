@@ -103,6 +103,11 @@ pub static CURRENT_TICK: AtomicU64 = AtomicU64::new(u64::MAX);
 /// source (MIDI/ext-pin) and must not be used for real-time queries.
 pub static CLOCK_RUNNING: AtomicBool = AtomicBool::new(true);
 
+/// Signalled every time the engine sets `CLOCK_RUNNING`, so the aux jacks in
+/// `RunGateOut` mode can follow it. The reader looks at `CLOCK_RUNNING` itself
+/// for the value, so overwriting an unread signal never loses a transition.
+pub static CLOCK_RUN_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
 pub static CLOCK_IN_CHANNEL: Channel<ThreadModeRawMutex, ClockInEvent, 16> = Channel::new();
 pub static TRANSPORT_CMD_CHANNEL: Channel<ThreadModeRawMutex, TransportCmd, 8> = Channel::new();
 
@@ -548,6 +553,7 @@ async fn store_clock_running(is_running: bool) {
 fn set_running(is_running: &mut bool, val: bool) {
     *is_running = val;
     CLOCK_RUNNING.store(val, Ordering::Relaxed);
+    CLOCK_RUN_CHANGED.signal(());
 }
 
 async fn run_unified_clock_engine() {
