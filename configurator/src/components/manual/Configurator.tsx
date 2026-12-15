@@ -360,8 +360,14 @@ export const Configurator = () => (
 
     <H4 id="settings-aux">AUX Jacks</H4>
     <p>
-      Configure AUX jacks as <strong>clock outputs</strong> or{" "}
-      <strong>reset outputs</strong>.
+      Configure AUX jacks as <strong>clock outputs</strong>,{" "}
+      <strong>reset outputs</strong> or <strong>run gate outputs</strong>.
+    </p>
+    <p>
+      A run gate output is high while the clock is running and low while it is
+      stopped. With the internal clock and with MIDI clock, it goes high on
+      Start or Continue and low on Stop. With an analog clock input, it is high
+      while clock pulses are arriving and goes low shortly after they stop.
     </p>
     <p>
       <strong>Available clock output resolutions:</strong>

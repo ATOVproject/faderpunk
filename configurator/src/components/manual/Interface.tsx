@@ -115,8 +115,8 @@ export const Interface = () => (
           </li>
         </List>
         These jacks are used for <strong>analog clock input and output</strong>,
-        and their specific function (e.g., clock in, clock out, reset) is
-        configurable via the <strong>Configurator</strong>, allowing flexible
+        and their specific function (e.g., clock in, clock out, reset, run gate)
+        is configurable via the <strong>Configurator</strong>, allowing flexible
         synchronization with external gear.
       </li>
     </List>

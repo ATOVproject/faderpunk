@@ -685,6 +685,11 @@ pub enum AuxJackMode {
     ClockOut(#[n(0)] ClockDivision),
     #[n(2)]
     ResetOut,
+    /// Gate that is high while the clock is running (between Start/Continue
+    /// and Stop on internal and MIDI clocks; while pulses arrive on analog
+    /// clocks).
+    #[n(3)]
+    RunGateOut,
 }
 
 /// `GlobalConfig` is persisted to FRAM as CBOR. To keep the on-FRAM format
@@ -2374,6 +2379,22 @@ mod tests {
         );
         assert_eq!(decoded.clock.swing_amount, original.clock.swing_amount);
         assert_eq!(decoded.i2c_mode as u8, I2cMode::Leader as u8);
+    }
+
+    #[test]
+    fn cbor_round_trip_run_gate_out_aux_mode() {
+        let mut original = GlobalConfig::new();
+        original.aux = [
+            AuxJackMode::RunGateOut,
+            AuxJackMode::ClockOut(ClockDivision::_24),
+            AuxJackMode::ResetOut,
+        ];
+        let encoded = cbor_encode_to_vec(&original);
+        let decoded: GlobalConfig = minicbor::decode(&encoded).unwrap();
+
+        assert!(decoded.aux[0] == AuxJackMode::RunGateOut);
+        assert!(decoded.aux[1] == AuxJackMode::ClockOut(ClockDivision::_24));
+        assert!(decoded.aux[2] == AuxJackMode::ResetOut);
     }
 
     #[test]
