@@ -103,10 +103,10 @@ pub static CURRENT_TICK: AtomicU64 = AtomicU64::new(u64::MAX);
 /// source (MIDI/ext-pin) and must not be used for real-time queries.
 pub static CLOCK_RUNNING: AtomicBool = AtomicBool::new(true);
 
-/// Signalled every time the engine sets `CLOCK_RUNNING`, so the aux jacks in
-/// `RunGateOut` mode can follow it. The reader looks at `CLOCK_RUNNING` itself
-/// for the value, so overwriting an unread signal never loses a transition.
-pub static CLOCK_RUN_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Whether the Run gate (aux jacks in `RunGateOut` mode) is high, mirrored
+/// from the clock gatekeeper so a jack that is being (re)configured starts at
+/// the right level.
+pub static RUN_GATE_HIGH: AtomicBool = AtomicBool::new(false);
 
 pub static CLOCK_IN_CHANNEL: Channel<ThreadModeRawMutex, ClockInEvent, 16> = Channel::new();
 pub static TRANSPORT_CMD_CHANNEL: Channel<ThreadModeRawMutex, TransportCmd, 8> = Channel::new();
@@ -324,20 +324,72 @@ async fn send_analog_ticks(spawner: &Spawner, config: &GlobalConfig, counters: &
     }
 }
 
-async fn send_analog_reset(spawner: &Spawner, config: &GlobalConfig) {
-    let mut ports: heapless::Vec<Port, 4> = heapless::Vec::new();
+/// Aux jacks configured as Run gate out.
+fn run_gate_ports(config: &GlobalConfig) -> heapless::Vec<Port, 4> {
+    let mut ports = heapless::Vec::new();
     for (i, aux) in config.aux.iter().enumerate() {
-        if let AuxJackMode::ResetOut = aux {
+        if let AuxJackMode::RunGateOut = aux {
             let _ = ports.push(Port::try_from(17 + i).unwrap());
         }
     }
+    ports
+}
+
+/// Brings the Run gate to `want`. Never awaits, as it runs on the clock path:
+/// if the MAX queue is full, `gate_high` is left alone so the next call
+/// retries.
+fn sync_run_gate(gate_high: &mut bool, want: bool, config: &GlobalConfig) {
+    if *gate_high == want {
+        return;
+    }
+    let ports = run_gate_ports(config);
     if !ports.is_empty() {
-        // try_send for the same reason: a full MAX queue must not stall the
-        // clock gatekeeper. A dropped analog tick is better than a dead clock.
-        let _ = MAX_CHANNEL
+        let cmd = if want {
+            MaxCmd::GpoSetHighMany(ports)
+        } else {
+            MaxCmd::GpoSetLowMany(ports)
+        };
+        if MAX_CHANNEL.sender().try_send(cmd).is_err() {
+            return;
+        }
+    }
+    *gate_high = want;
+    RUN_GATE_HIGH.store(want, Ordering::Relaxed);
+}
+
+/// Pulses the Reset jacks. With `run_gate` (a Start), a Run gate that is still
+/// low rises in the same MAX command, so its edge coincides with the reset
+/// pulse's.
+async fn send_analog_reset(spawner: &Spawner, config: &GlobalConfig, run_gate: Option<&mut bool>) {
+    let mut reset_ports: heapless::Vec<Port, 4> = heapless::Vec::new();
+    for (i, aux) in config.aux.iter().enumerate() {
+        if let AuxJackMode::ResetOut = aux {
+            let _ = reset_ports.push(Port::try_from(17 + i).unwrap());
+        }
+    }
+    let raise_gate = run_gate.as_ref().is_some_and(|gate_high| !**gate_high);
+    let mut high_ports = reset_ports.clone();
+    if raise_gate {
+        for port in run_gate_ports(config) {
+            let _ = high_ports.push(port);
+        }
+    }
+    // try_send for the same reason: a full MAX queue must not stall the
+    // clock gatekeeper. A dropped analog tick is better than a dead clock.
+    let sent = high_ports.is_empty()
+        || MAX_CHANNEL
             .sender()
-            .try_send(MaxCmd::GpoSetHighMany(ports.clone()));
-        spawner.spawn(analog_tick_release(ports, 10)).ok();
+            .try_send(MaxCmd::GpoSetHighMany(high_ports))
+            .is_ok();
+    if let Some(gate_high) = run_gate {
+        // Left low if the command was dropped, so the next tick retries it.
+        if raise_gate && sent {
+            *gate_high = true;
+            RUN_GATE_HIGH.store(true, Ordering::Relaxed);
+        }
+    }
+    if !reset_ports.is_empty() {
+        spawner.spawn(analog_tick_release(reset_ports, 10)).ok();
     }
 }
 
@@ -393,6 +445,10 @@ async fn run_clock_gatekeeper() {
 
     let mut config = config_receiver.get().await;
     let mut is_running = false;
+    // Analog clocks have no transport: pulses arriving are the run state.
+    let mut analog_active = false;
+    // Level of the Run gate as last sent to the MAX.
+    let mut gate_high = false;
     let mut analog_tick_counters: [u16; 3] = [0; 3];
     // 24ppqn ticks since the last reset, carried in each Tick's payload.
     // Held at u64::MAX after a reset so the first wrapping increment yields 0.
@@ -448,6 +504,13 @@ async fn run_clock_gatekeeper() {
                         if is_running
                             || matches!(source, ClockSrc::Atom | ClockSrc::Meteor | ClockSrc::Cube)
                         {
+                            // The first analog pulse raises the Run gate just
+                            // before its clock out; the pulse can't be delayed.
+                            analog_active |= matches!(
+                                source,
+                                ClockSrc::Atom | ClockSrc::Meteor | ClockSrc::Cube
+                            );
+                            sync_run_gate(&mut gate_high, true, &config);
                             tick_counter = tick_counter.wrapping_add(1);
                             CURRENT_TICK.store(tick_counter, Ordering::Relaxed);
                             // Never await on the tick path: a subscriber that
@@ -472,6 +535,7 @@ async fn run_clock_gatekeeper() {
                     // Start the clock without resetting the phase
                     ClockInEvent::Continue(_) => {
                         is_running = true;
+                        sync_run_gate(&mut gate_high, true, &config);
                         clock_publisher.publish(ClockEvent::Start).await;
                         METRONOME_SIGNAL.signal(ClockEvent::Start);
                         midi_rt_event = Some(SystemRealtime::Continue);
@@ -485,12 +549,14 @@ async fn run_clock_gatekeeper() {
                         clock_publisher.publish(ClockEvent::Start).await;
                         METRONOME_SIGNAL.signal(ClockEvent::Start);
                         analog_tick_counters = [0; 3];
-                        send_analog_reset(&spawner, &config).await;
+                        send_analog_reset(&spawner, &config, Some(&mut gate_high)).await;
                         midi_rt_event = Some(SystemRealtime::Start);
                     }
                     // Stop the clock. No phase reset
                     ClockInEvent::Stop(_) => {
                         is_running = false;
+                        analog_active = false;
+                        sync_run_gate(&mut gate_high, false, &config);
                         clock_publisher.publish(ClockEvent::Stop).await;
                         METRONOME_SIGNAL.signal(ClockEvent::Stop);
                         midi_rt_event = Some(SystemRealtime::Stop);
@@ -502,7 +568,7 @@ async fn run_clock_gatekeeper() {
                         clock_publisher.publish(ClockEvent::Reset).await;
                         METRONOME_SIGNAL.signal(ClockEvent::Reset);
                         analog_tick_counters = [0; 3];
-                        send_analog_reset(&spawner, &config).await;
+                        send_analog_reset(&spawner, &config, None).await;
                         midi_rt_event = Some(SystemRealtime::Reset);
                     }
                 }
@@ -531,9 +597,11 @@ async fn run_clock_gatekeeper() {
                 // If the clock source has been changed, reset the running state.
                 if config.clock.clock_src != new_config.clock.clock_src {
                     is_running = false;
+                    analog_active = false;
                     analog_tick_counters = [0; 3];
                 }
                 config = new_config;
+                sync_run_gate(&mut gate_high, is_running || analog_active, &config);
             }
         }
     }
@@ -553,7 +621,6 @@ async fn store_clock_running(is_running: bool) {
 fn set_running(is_running: &mut bool, val: bool) {
     *is_running = val;
     CLOCK_RUNNING.store(val, Ordering::Relaxed);
-    CLOCK_RUN_CHANGED.signal(());
 }
 
 async fn run_unified_clock_engine() {
@@ -595,6 +662,10 @@ async fn run_unified_clock_engine() {
     // to straight passthrough (not predicted — e.g. swing was 0 or there
     // was no measured period at the anchor). Cleared at window rollover.
     let mut window_predicted = false;
+    // Set by a transport Start/Continue: the next pulse waits until then, so
+    // the Reset pulse and the Run gate (sent by the gatekeeper on that event)
+    // lead the first tick by TICK_RESET_DELAY, as on the internal clock.
+    let mut start_hold: Option<Instant> = None;
     let mut config = config;
 
     // If clock was already running at startup (persisted state) with internal source,
@@ -755,14 +826,21 @@ async fn run_unified_clock_engine() {
                             // resumed pulse arrives.
                             next_tick_at = Instant::now() + watchdog_duration(measured_ext_period);
                             ext_pulse_div_count = 0;
+                            start_hold = Some(
+                                Instant::now() + Duration::from_millis(TICK_RESET_DELAY as u64),
+                            );
                         }
                         ClockInEvent::Continue(_) => {
                             set_running(&mut is_running, true);
                             // Same watchdog re-arm as Start.
                             next_tick_at = Instant::now() + watchdog_duration(measured_ext_period);
+                            start_hold = Some(
+                                Instant::now() + Duration::from_millis(TICK_RESET_DELAY as u64),
+                            );
                         }
                         ClockInEvent::Stop(_) => {
                             set_running(&mut is_running, false);
+                            start_hold = None;
                             pending_emissions.clear();
                             ext_pulse_div_count = 0;
                         }
@@ -835,6 +913,13 @@ async fn run_unified_clock_engine() {
                         }
                     }
                     last_pulse = Some(timestamp);
+
+                    // First pulse after a MIDI Start/Continue: hold it back until
+                    // TICK_RESET_DELAY after the transport event. A past instant
+                    // returns at once, so only a pulse that follows closely waits.
+                    if let Some(until) = start_hold.take() {
+                        Timer::at(until).await;
+                    }
 
                     // MIDI TimingClock is 24 PPQN by definition; the configured
                     // external PPQN only applies to the analog inputs.
