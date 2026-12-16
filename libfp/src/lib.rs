@@ -687,7 +687,7 @@ pub enum AuxJackMode {
     ResetOut,
     /// Gate that is high while the clock is running (between Start/Continue
     /// and Stop on internal and MIDI clocks; while pulses arrive on analog
-    /// clocks).
+    /// clocks). On Start it rises together with the Reset pulse.
     #[n(3)]
     RunGateOut,
 }

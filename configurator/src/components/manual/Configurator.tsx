@@ -366,8 +366,11 @@ export const Configurator = () => (
     <p>
       A run gate output is high while the clock is running and low while it is
       stopped. With the internal clock and with MIDI clock, it goes high on
-      Start or Continue and low on Stop. With an analog clock input, it is high
-      while clock pulses are arriving and goes low shortly after they stop.
+      Start or Continue and low on Stop. On Start it rises at the same moment as
+      the reset pulse, and the first clock out follows 2 ms later, so the gate
+      can also serve as a reset trigger. With an analog clock input, it goes
+      high just before the first clock pulse comes through and low shortly after
+      the pulses stop.
     </p>
     <p>
       <strong>Available clock output resolutions:</strong>
