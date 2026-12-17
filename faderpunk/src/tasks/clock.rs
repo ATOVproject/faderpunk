@@ -19,7 +19,9 @@ use midly::live::SystemRealtime;
 use portable_atomic::{AtomicBool, AtomicI8, AtomicU64, Ordering};
 
 use libfp::{
-    utils::bpm_to_clock_duration, AuxJackMode, ClockSrc, GlobalConfig, MidiOut, MidiOutConfig,
+    auto_clock::{self, AutoSelector},
+    utils::bpm_to_clock_duration,
+    AuxJackMode, ClockSrc, GlobalConfig, MidiOut, MidiOutConfig,
 };
 
 use max11300::config::Port;
@@ -280,6 +282,41 @@ fn effective_ppqn(ext_ppqn: u8) -> u8 {
     }
 }
 
+/// Duration of one 24-PPQN tick, given the measured period between pulses of
+/// an external source running at `ext_ppqn`.
+fn ext_tick_duration(pulse_period: Duration, ext_ppqn: u8) -> Duration {
+    if ext_ppqn >= INTERNAL_PPQN {
+        pulse_period * u32::from(ext_ppqn / INTERNAL_PPQN)
+    } else {
+        pulse_period / u32::from(INTERNAL_PPQN / ext_ppqn)
+    }
+}
+
+/// Whether `Auto` may follow `src`. An Aux jack that is configured as an
+/// output can't be a clock input (it would hear its own pulses), and the
+/// jack used as the reset source is not a clock either.
+fn auto_available(config: &GlobalConfig, src: ClockSrc) -> bool {
+    let jack_free = |i: usize| config.aux[i] == AuxJackMode::None;
+    let usable = match src {
+        ClockSrc::Atom => jack_free(0),
+        ClockSrc::Meteor => jack_free(1),
+        ClockSrc::Cube => jack_free(2),
+        ClockSrc::MidiUsb | ClockSrc::MidiIn => true,
+        _ => false,
+    };
+    usable && ClockSrc::from(config.clock.reset_src) != src
+}
+
+/// Whether the gatekeeper takes clock events tagged `source` under the
+/// configured clock source. `Auto` takes every source it can switch between.
+fn gatekeeper_accepts(configured: ClockSrc, source: ClockSrc) -> bool {
+    if configured == ClockSrc::Auto {
+        source == ClockSrc::Internal || auto_clock::is_candidate(source)
+    } else {
+        source == configured
+    }
+}
+
 pub async fn start_clock(spawner: &Spawner, aux_inputs: AuxInputs) {
     spawner.spawn(run_clock_sources(aux_inputs)).unwrap();
     spawner.spawn(run_clock_gatekeeper()).unwrap();
@@ -462,7 +499,9 @@ async fn run_clock_gatekeeper() {
                     | ClockInEvent::MidiTick(s)
                     | ClockInEvent::Start(s)
                     | ClockInEvent::Stop(s)
-                    | ClockInEvent::Continue(s) => (s == config.clock.clock_src, s),
+                    | ClockInEvent::Continue(s) => {
+                        (gatekeeper_accepts(config.clock.clock_src, s), s)
+                    }
                     ClockInEvent::Reset(s) => (s == config.clock.reset_src.into(), s),
                 };
 
@@ -496,20 +535,20 @@ async fn run_clock_gatekeeper() {
                 let midi_target = MidiOut(midi_targets);
                 let should_send_midi = midi_targets.iter().any(|&t| t);
 
+                let auto = config.clock.clock_src == ClockSrc::Auto;
+
                 // Process the event
                 let mut midi_rt_event: Option<SystemRealtime> = None;
                 match event {
                     // Clock tick. Only process if clock is running
                     ClockInEvent::Tick(source) => {
-                        if is_running
-                            || matches!(source, ClockSrc::Atom | ClockSrc::Meteor | ClockSrc::Cube)
-                        {
+                        // Under Auto, an analog clock that dropped out hands
+                        // over to the internal clock without a Stop, so its
+                        // ticks keep flowing on `analog_active`.
+                        if is_running || auto_clock::is_analog(source) || (auto && analog_active) {
                             // The first analog pulse raises the Run gate just
                             // before its clock out; the pulse can't be delayed.
-                            analog_active |= matches!(
-                                source,
-                                ClockSrc::Atom | ClockSrc::Meteor | ClockSrc::Cube
-                            );
+                            analog_active |= auto_clock::is_analog(source);
                             sync_run_gate(&mut gate_high, true, &config);
                             tick_counter = tick_counter.wrapping_add(1);
                             CURRENT_TICK.store(tick_counter, Ordering::Relaxed);
@@ -526,9 +565,7 @@ async fn run_clock_gatekeeper() {
                     }
                     // Unswung MIDI clock tick — forwarded to MIDI outputs at the straight rate
                     ClockInEvent::MidiTick(source) => {
-                        if is_running
-                            || matches!(source, ClockSrc::Atom | ClockSrc::Meteor | ClockSrc::Cube)
-                        {
+                        if is_running || auto_clock::is_analog(source) || (auto && analog_active) {
                             midi_rt_event = Some(SystemRealtime::TimingClock);
                         }
                     }
@@ -667,10 +704,120 @@ async fn run_unified_clock_engine() {
     // lead the first tick by TICK_RESET_DELAY, as on the internal clock.
     let mut start_hold: Option<Instant> = None;
     let mut config = config;
+    // The source that actually drives the clock. Equal to the configured
+    // source, except under `Auto`, where it is whichever source `auto` picked
+    // (`Internal` when none is live).
+    let mut active_src = if config.clock.clock_src == ClockSrc::Auto {
+        ClockSrc::Internal
+    } else {
+        config.clock.clock_src
+    };
+    let mut auto = AutoSelector::new();
+
+    // Hands the clock from `active_src` to another source (Auto only) without
+    // a Stop, keeping the tick grid and the tick count continuous:
+    // - ticks the old source owed between its last pulse and now are
+    //   emitted at once, so the count doesn't fall behind the other gear;
+    // - falling back to Internal keeps the tempo the old source was running
+    //   at, on the old source's grid, instead of jumping to `internal_bpm`;
+    // - the position in the swing window carries over to the new source.
+    macro_rules! switch_active {
+        ($new:expr) => {{
+            let new_src: ClockSrc = $new;
+            if new_src != active_src {
+                let old_src = active_src;
+                let swing = config.clock.swing_amount;
+                let window_len = 2 * SWING_HALF_INTERVAL;
+                let mut grid: Option<(Instant, u32, Duration)> = None;
+                let mut midi_next = Instant::now();
+
+                if old_src != ClockSrc::Internal && is_running {
+                    if let (Some(lp), Some(period)) = (last_pulse, measured_ext_period) {
+                        let old_ppqn = if auto_clock::is_analog(old_src) {
+                            effective_ppqn(config.clock.ext_ppqn)
+                        } else {
+                            INTERNAL_PPQN
+                        };
+                        let tick_dur = ext_tick_duration(period, old_ppqn);
+                        // When the next tick is due, and its index in the swing window.
+                        let (mut next_time, mut idx) = if old_ppqn == INTERNAL_PPQN {
+                            if window_predicted {
+                                let left = (pending_emissions.len() as u32).min(window_len);
+                                match pending_emissions.front() {
+                                    Some(e) if left > 0 => (e.at, window_len - left),
+                                    _ => (window_start_at + tick_dur * window_len, 0),
+                                }
+                            } else {
+                                (lp + tick_dur, tick_in_window % window_len)
+                            }
+                        } else {
+                            let t = pending_emissions.front().map(|e| e.at).unwrap_or(
+                                if old_ppqn < INTERNAL_PPQN {
+                                    lp + period
+                                } else {
+                                    lp + tick_dur
+                                },
+                            );
+                            (t, 0)
+                        };
+                        midi_next = lp + tick_dur;
+
+                        // Catch up the ticks owed so far, bounded to a beat.
+                        let now = Instant::now();
+                        let mut owed = 0;
+                        while next_time <= now && owed < INTERNAL_PPQN {
+                            clock_in_sender.send(ClockInEvent::MidiTick(old_src)).await;
+                            clock_in_sender.send(ClockInEvent::Tick(old_src)).await;
+                            Timer::after(CATCHUP_SPACING).await;
+                            next_time += tick_dur;
+                            midi_next += tick_dur;
+                            idx = (idx + 1) % window_len;
+                            owed += 1;
+                        }
+                        // Beyond the bound, skip rather than burst.
+                        next_time = next_time.max(now);
+                        midi_next = midi_next.max(now);
+                        grid = Some((next_time, idx, tick_dur));
+                    }
+                }
+
+                // Start tracking the new source from scratch.
+                last_pulse = None;
+                measured_ext_period = None;
+                delta_history = [Duration::from_ticks(0); HISTORY_SIZE];
+                history_idx = 0;
+                pending_emissions.clear();
+                ext_pulse_div_count = 0;
+                window_predicted = false;
+                start_hold = None;
+
+                if let Some((next_time, idx, tick_dur)) = grid {
+                    tick_in_window = idx;
+                    current_tick_duration = tick_dur;
+                    // Anchor the window so that tick `idx` lands on `next_time`.
+                    let offset = swung_offset(idx, tick_dur, swing);
+                    window_start_at = next_time.checked_sub(offset).unwrap_or(next_time);
+                    next_tick_at = next_time;
+                    next_midi_tick_at = midi_next;
+                } else if new_src == ClockSrc::Internal {
+                    // Nothing to carry over: start the internal grid fresh.
+                    current_tick_duration =
+                        bpm_to_clock_duration(config.clock.internal_bpm, INTERNAL_PPQN);
+                    tick_in_window = 0;
+                    window_start_at = Instant::now();
+                    next_tick_at = window_start_at;
+                    next_midi_tick_at = window_start_at;
+                }
+                // Internal -> external keeps `tick_in_window`: the first pulses
+                // continue the swing window the internal clock was in.
+                active_src = new_src;
+            }
+        }};
+    }
 
     // If clock was already running at startup (persisted state) with internal source,
     // inform the gatekeeper to synchronize its state.
-    if is_running && config.clock.clock_src == ClockSrc::Internal {
+    if is_running && active_src == ClockSrc::Internal {
         clock_in_sender
             .send(ClockInEvent::Start(ClockSrc::Internal))
             .await;
@@ -682,14 +829,17 @@ async fn run_unified_clock_engine() {
         // - External + running: earliest of watchdog (`next_tick_at`) and the
         //   front of the pending-emission queue
         // - Otherwise: pend forever
+        let is_auto = config.clock.clock_src == ClockSrc::Auto;
         let timer_fut = async {
-            if !is_running {
+            // Under Auto the liveness watchdog also runs while stopped, or a
+            // dead MIDI source would keep the internal clock locked out.
+            if !is_running && !(is_auto && active_src != ClockSrc::Internal) {
                 core::future::pending::<()>().await;
                 return;
             }
-            if config.clock.clock_src == ClockSrc::Internal {
+            if active_src == ClockSrc::Internal {
                 Timer::at(next_tick_at.min(next_midi_tick_at)).await;
-            } else if last_pulse.is_some() && measured_ext_period.is_some() {
+            } else if last_pulse.is_some() && (measured_ext_period.is_some() || is_auto) {
                 // Watchdog is armed; also consider any pending emission
                 // that may be due sooner.
                 let deadline = pending_emissions
@@ -724,6 +874,13 @@ async fn run_unified_clock_engine() {
                     pending_emissions.clear();
                     tick_in_window = 0;
                     ext_pulse_div_count = 0;
+                    window_predicted = false;
+                    auto.reset();
+                    active_src = if new_config.clock.clock_src == ClockSrc::Auto {
+                        ClockSrc::Internal
+                    } else {
+                        new_config.clock.clock_src
+                    };
 
                     // Drop transport state to match the gatekeeper's behavior,
                     // which also resets is_running on source change.
@@ -732,21 +889,28 @@ async fn run_unified_clock_engine() {
                         spawner.spawn(store_clock_running(false)).ok();
                     }
 
-                    if new_config.clock.clock_src == ClockSrc::Internal {
-                        // Switching to internal: recalculate tick duration from BPM
+                    if active_src == ClockSrc::Internal {
+                        // Switching to internal (or to Auto, which starts there):
+                        // recalculate tick duration from BPM
                         current_tick_duration =
                             bpm_to_clock_duration(new_config.clock.internal_bpm, INTERNAL_PPQN);
                         window_start_at = Instant::now();
                         next_midi_tick_at = window_start_at;
                     }
-                } else if config.clock.clock_src == ClockSrc::Internal {
-                    // BPM or swing change while on internal source.
+                } else if active_src == ClockSrc::Internal {
+                    // BPM or swing change while on internal source. Compared
+                    // against the old config, not `current_tick_duration`:
+                    // after an Auto fallback the latter is the tempo held from
+                    // the lost source, and unrelated settings must not snap it
+                    // back to `internal_bpm`.
                     let new_tick_duration =
                         bpm_to_clock_duration(new_config.clock.internal_bpm, INTERNAL_PPQN);
-                    let bpm_changed = current_tick_duration != new_tick_duration;
+                    let bpm_changed = config.clock.internal_bpm != new_config.clock.internal_bpm;
                     let swing_changed = config.clock.swing_amount != new_config.clock.swing_amount;
 
-                    current_tick_duration = new_tick_duration;
+                    if bpm_changed {
+                        current_tick_duration = new_tick_duration;
+                    }
 
                     if is_running && (bpm_changed || swing_changed) {
                         // Recompute the next tick from the fixed window anchor.
@@ -772,9 +936,10 @@ async fn run_unified_clock_engine() {
                 config = new_config;
             }
 
-            // Arm 2: Transport commands from UI (only effective for internal clock)
+            // Arm 2: Transport commands from UI (only effective for internal clock;
+            // under Auto, only while no external source is driving the clock)
             Either4::Second(cmd) => {
-                if config.clock.clock_src != ClockSrc::Internal {
+                if active_src != ClockSrc::Internal {
                     continue;
                 }
 
@@ -786,6 +951,10 @@ async fn run_unified_clock_engine() {
 
                 if is_running != next_is_running {
                     if next_is_running {
+                        // A fresh start runs at the configured tempo, not at one
+                        // held over from a lost external source.
+                        current_tick_duration =
+                            bpm_to_clock_duration(config.clock.internal_bpm, INTERNAL_PPQN);
                         window_start_at =
                             Instant::now() + Duration::from_millis(TICK_RESET_DELAY as u64);
                         tick_in_window = 0;
@@ -807,8 +976,41 @@ async fn run_unified_clock_engine() {
             // Arm 3: Sync engine events (from ext pins and MIDI)
             Either4::Third(sync_event) => match sync_event {
                 SyncEngineEvent::Transport(event) => {
+                    let event_src = event.source();
+                    // Under Auto, a MIDI Stop from the active source hands the
+                    // clock back once the Stop itself has been handled below.
+                    let mut released = false;
+                    if is_auto {
+                        if !auto_clock::is_candidate(event_src)
+                            || !auto_available(&config, event_src)
+                        {
+                            continue;
+                        }
+                        let now_us = Instant::now().as_micros();
+                        match event {
+                            // A Start arrives before the first clock pulse, so
+                            // it claims the clock by itself.
+                            ClockInEvent::Start(_) | ClockInEvent::Continue(_) => {
+                                auto.claim(event_src, now_us);
+                            }
+                            ClockInEvent::Stop(_) => {
+                                auto.release(event_src);
+                                released = event_src == active_src;
+                            }
+                            _ => {}
+                        }
+                        if !released {
+                            let current = (active_src != ClockSrc::Internal).then_some(active_src);
+                            let want = auto
+                                .resolve(current, now_us, is_running, |s| {
+                                    auto_available(&config, s)
+                                })
+                                .unwrap_or(ClockSrc::Internal);
+                            switch_active!(want);
+                        }
+                    }
                     // Only forward transport events that match the active clock source
-                    if event.source() != config.clock.clock_src {
+                    if event_src != active_src && !released {
                         continue;
                     }
                     clock_in_sender.send(event).await;
@@ -851,6 +1053,13 @@ async fn run_unified_clock_engine() {
                         }
                         _ => {}
                     }
+                    if released {
+                        let now_us = Instant::now().as_micros();
+                        let want = auto
+                            .resolve(None, now_us, is_running, |s| auto_available(&config, s))
+                            .unwrap_or(ClockSrc::Internal);
+                        switch_active!(want);
+                    }
                 }
                 SyncEngineEvent::Pulse { source, timestamp } => {
                     // Check if this pulse is from the reset source
@@ -863,8 +1072,21 @@ async fn run_unified_clock_engine() {
                         continue;
                     }
 
+                    if is_auto {
+                        // Every candidate's pulses feed its liveness, active or
+                        // not, so a fallback decision has fresh data.
+                        let now_us = timestamp.as_micros();
+                        if !auto_available(&config, source) || !auto.on_pulse(source, now_us) {
+                            continue;
+                        }
+                        let current = (active_src != ClockSrc::Internal).then_some(active_src);
+                        let want = auto
+                            .resolve(current, now_us, is_running, |s| auto_available(&config, s))
+                            .unwrap_or(ClockSrc::Internal);
+                        switch_active!(want);
+                    }
                     // Only process pulses from the active clock source
-                    if source != config.clock.clock_src {
+                    if source != active_src {
                         continue;
                     }
 
@@ -1071,14 +1293,24 @@ async fn run_unified_clock_engine() {
                     }
 
                     // Schedule watchdog: if no pulse arrives within the watchdog window,
-                    // declare external clock lost.
-                    next_tick_at = timestamp + watchdog_duration(measured_ext_period);
+                    // declare external clock lost. Auto uses the much tighter,
+                    // period-relative timeout: losing a source there only hands
+                    // the clock over, it never stops it.
+                    next_tick_at = timestamp
+                        + if is_auto {
+                            Duration::from_micros(auto_clock::timeout_us(
+                                source,
+                                measured_ext_period.map(|p| p.as_micros()),
+                            ))
+                        } else {
+                            watchdog_duration(measured_ext_period)
+                        };
                 }
             },
 
             // Arm 4: Timer fired
             Either4::Fourth(_) => {
-                if config.clock.clock_src == ClockSrc::Internal && is_running {
+                if active_src == ClockSrc::Internal && is_running {
                     let now = Instant::now();
                     // Unswung MIDI clock: fires at the nominal (straight) cadence
                     if now >= next_midi_tick_at {
@@ -1104,7 +1336,7 @@ async fn run_unified_clock_engine() {
                                 config.clock.swing_amount,
                             );
                     }
-                } else if is_running {
+                } else if active_src != ClockSrc::Internal && (is_running || is_auto) {
                     // External: either a pending emission is due, or the
                     // watchdog fired (external clock lost).
                     let now = Instant::now();
@@ -1115,12 +1347,10 @@ async fn run_unified_clock_engine() {
                             pending_emissions.pop_front();
                             if send_midi {
                                 clock_in_sender
-                                    .send(ClockInEvent::MidiTick(config.clock.clock_src))
+                                    .send(ClockInEvent::MidiTick(active_src))
                                     .await;
                             }
-                            clock_in_sender
-                                .send(ClockInEvent::Tick(config.clock.clock_src))
-                                .await;
+                            clock_in_sender.send(ClockInEvent::Tick(active_src)).await;
                             true
                         } else {
                             false
@@ -1130,16 +1360,41 @@ async fn run_unified_clock_engine() {
                     };
 
                     if !popped && last_pulse.is_some() && now >= next_tick_at {
-                        // Watchdog: external clock lost
-                        clock_in_sender
-                            .send(ClockInEvent::Stop(config.clock.clock_src))
-                            .await;
-                        last_pulse = None;
-                        set_running(&mut is_running, false);
-                        pending_emissions.clear();
-                        tick_in_window = 0;
-                        ext_pulse_div_count = 0;
-                        spawner.spawn(store_clock_running(false)).ok();
+                        if is_auto {
+                            // Auto: the source is gone.
+                            let lost = active_src;
+                            auto.expire(lost);
+                            if auto_clock::is_analog(lost) {
+                                // Analog clocks have no transport of their own:
+                                // when the pulses stop, the clock stops, as with
+                                // a fixed analog source. The internal clock is
+                                // then free to be started again from the UI
+                                // (Scene + Shift).
+                                clock_in_sender.send(ClockInEvent::Stop(lost)).await;
+                                set_running(&mut is_running, false);
+                                spawner.spawn(store_clock_running(false)).ok();
+                            }
+                            // Hand the clock to the next live source or to the
+                            // internal clock. A lost MIDI source does this
+                            // without stopping; the tick grid carries over.
+                            let want = auto
+                                .resolve(None, now.as_micros(), is_running, |s| {
+                                    auto_available(&config, s)
+                                })
+                                .unwrap_or(ClockSrc::Internal);
+                            switch_active!(want);
+                        } else {
+                            // Watchdog: external clock lost
+                            clock_in_sender
+                                .send(ClockInEvent::Stop(config.clock.clock_src))
+                                .await;
+                            last_pulse = None;
+                            set_running(&mut is_running, false);
+                            pending_emissions.clear();
+                            tick_in_window = 0;
+                            ext_pulse_div_count = 0;
+                            spawner.spawn(store_clock_running(false)).ok();
+                        }
                     }
                 }
             }
