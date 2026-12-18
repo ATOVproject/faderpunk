@@ -344,17 +344,13 @@ pub async fn run(
     let buttons = app.use_buttons();
     let faders = app.use_faders();
     let leds = app.use_leds();
+    let mut clock = app.use_clock();
     let quantizer = app.use_quantizer(pitch_range, vpo, false);
     let midi = app.use_midi_output(midi_out, midi_chan, false);
 
     let pitch_out = app.make_out_jack(0, pitch_range).await;
     let gate_out = app.make_gate_jack(1, 4095).await;
     let accent_out = app.make_out_jack(2, accent_range).await;
-
-    // Subscribe only after the jacks are configured: reconfiguring them takes
-    // a while, and ticks published meanwhile would otherwise be queued and
-    // replayed in one burst on spawn, compressing the tick-counted gates.
-    let mut clock = app.use_clock();
 
     // Clock resolution table: 24-ppqn divisors ordered slow → fast.
     // Fader 0 is split into 8 equal segments (0–511, 512–1023, …), each selecting one entry.
@@ -394,24 +390,8 @@ pub async fn run(
     let mut latches: [libfp::latch::AnalogLatch; CHANNELS] =
         core::array::from_fn(|i| app.make_latch(faders.get_value_at(i)));
 
-    // Phase reset: step 0, no slide, gate/accent low, held MIDI note released.
-    let reset_state = || async {
-        step_glob.set(0);
-        slide_active_glob.set(false);
-        gate_off_ticks_glob.set(0);
-        gate_active_glob.set(false);
-        gate_out.set_low().await;
-        midi.send_note_off(last_midi_note_glob.get()).await;
-        accent_out.set_value(0);
-    };
-
     // --- Clock task: step advance, quantise pitch, fire gate ---
     let clock_task = async {
-        // Same reset as ClockEvent::Reset, once at spawn, so the app always
-        // starts from a known state (gate low, no note held) instead of only
-        // after the clock has been stopped/started once.
-        reset_state().await;
-
         loop {
             match clock.wait_for_event(ClockDivision::_1).await {
                 ClockEvent::Tick(tick) => {
@@ -543,7 +523,15 @@ pub async fn run(
                     }
                 }
 
-                ClockEvent::Reset => reset_state().await,
+                ClockEvent::Reset => {
+                    step_glob.set(0);
+                    slide_active_glob.set(false);
+                    gate_off_ticks_glob.set(0);
+                    gate_active_glob.set(false);
+                    gate_out.set_low().await;
+                    midi.send_note_off(last_midi_note_glob.get()).await;
+                    accent_out.set_value(0);
+                }
 
                 ClockEvent::Stop => {
                     gate_off_ticks_glob.set(0);
