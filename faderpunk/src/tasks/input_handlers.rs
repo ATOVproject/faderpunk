@@ -127,24 +127,28 @@ async fn run_input_handlers() {
     }
 }
 
-/// Saves scale, tonic, BPM and swing for `scene`, if the user enabled it.
+/// Saves the scale/tonic and/or BPM/swing for `scene`, for whichever the user
+/// enabled.
 async fn store_scene_globals_snapshot(scene: u8) {
     let config = get_global_config();
-    if config.scene_globals {
-        store_scene_globals(scene, &SceneGlobals::capture(&config)).await;
+    let snapshot = SceneGlobals::capture(&config, config.scene_scale, config.scene_clock);
+    if !snapshot.is_empty() {
+        store_scene_globals(scene, &snapshot).await;
     }
 }
 
-/// Restores what `store_scene_globals_snapshot` saved, if the user enabled it
-/// and the scene has a snapshot. The config watch then drives the quantizer,
-/// clock, LEDs and persistence like any other config change.
+/// Restores what `store_scene_globals_snapshot` saved, for whichever groups are
+/// enabled now and were stored with the scene. The config watch then drives the
+/// quantizer, clock, LEDs and persistence like any other config change.
 async fn restore_scene_globals(scene: u8) {
-    if !get_global_config().scene_globals {
+    let config = get_global_config();
+    if !config.scene_scale && !config.scene_clock {
         return;
     }
     let Some(snapshot) = load_scene_globals(scene).await else {
         return;
     };
+    let snapshot = snapshot.retain(config.scene_scale, config.scene_clock);
     GLOBAL_CONFIG_WATCH
         .sender()
         .send_if_modified(|config| config.as_mut().is_some_and(|c| snapshot.apply(c)));

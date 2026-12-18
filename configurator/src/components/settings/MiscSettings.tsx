@@ -79,11 +79,24 @@ export const MiscSettings = () => {
           {(item) => <SelectItem>{item.value}</SelectItem>}
         </ControlledSelect>
         <div className="flex flex-col items-start gap-2">
-          <ControlledSwitch name="sceneGlobals" control={control}>
+          <ControlledSwitch name="sceneScale" control={control}>
             <div className="flex items-center gap-1">
-              <span>Save global settings in scenes</span>
+              <span>Save scale &amp; tonic in scenes</span>
               <Tooltip
-                content="Scenes also store and recall scale, tonic, BPM and swing. BPM is stored rounded to a whole number."
+                content="Scenes also store and recall the quantizer scale and tonic"
+                showArrow={true}
+              >
+                <button type="button" className="cursor-help">
+                  <Icon className="h-4 w-4" name="info" />
+                </button>
+              </Tooltip>
+            </div>
+          </ControlledSwitch>
+          <ControlledSwitch name="sceneClock" control={control}>
+            <div className="flex items-center gap-1">
+              <span>Save tempo &amp; swing in scenes</span>
+              <Tooltip
+                content="Scenes also store and recall the internal BPM and swing. BPM is stored rounded to a whole number."
                 showArrow={true}
               >
                 <button type="button" className="cursor-help">

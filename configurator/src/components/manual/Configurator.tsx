@@ -511,11 +511,17 @@ export const Configurator = () => (
         </List>
       </li>
       <li>
-        <strong>Save global settings in scenes</strong>: When enabled, saving a
-        scene also stores the <strong>scale, root note, BPM and swing</strong>,
-        and recalling the scene restores them. BPM is stored as a whole number.
-        Off by default. Scenes without a stored snapshot leave these settings
-        unchanged.
+        <strong>Save scale &amp; tonic in scenes</strong>: When enabled, saving
+        a scene also stores the quantizer <strong>scale and root note</strong>,
+        and recalling the scene restores them. Off by default.
+      </li>
+      <li>
+        <strong>Save tempo &amp; swing in scenes</strong>: When enabled, saving
+        a scene also stores the internal <strong>BPM and swing</strong>, and
+        recalling the scene restores them. BPM is stored as a whole number. Off
+        by default.
+        <br />A scene only restores what was enabled when it was saved, and
+        scenes without a stored value leave the setting unchanged.
       </li>
     </List>
 

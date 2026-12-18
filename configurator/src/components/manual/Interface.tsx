@@ -85,11 +85,12 @@ export const Interface = () => (
           <li>Quantizer scale and root note</li>
           <li>BPM (when using internal clock)</li>
         </List>
-        With <strong>Save global settings in scenes</strong> enabled in the
-        Configurator (Settings, Miscellaneous), saving a scene also stores the{" "}
-        <strong>scale, root note, BPM and swing</strong>, and recalling it
-        restores them. BPM is stored as a whole number. Scenes saved before
-        enabling it, or while it was off, leave these settings unchanged.
+        Two switches in the Configurator (Settings, Miscellaneous) let scenes
+        also store these: <strong>Save scale &amp; tonic in scenes</strong> and{" "}
+        <strong>Save tempo &amp; swing in scenes</strong>. When enabled, saving
+        a scene stores the setting and recalling it restores it. BPM is stored
+        as a whole number. A scene only restores what was enabled when it was
+        saved, and scenes without a stored value leave the setting unchanged.
       </li>
       <li>
         <strong>

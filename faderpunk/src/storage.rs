@@ -117,7 +117,8 @@ impl From<GlobalConfigV0> for GlobalConfig {
             quantizer: old.quantizer,
             takeover_mode: old.takeover_mode,
             custom_voct_curves: Default::default(),
-            scene_globals: false,
+            scene_scale: false,
+            scene_clock: false,
         }
     }
 }
@@ -152,7 +153,8 @@ impl From<GlobalConfigV170> for GlobalConfig {
             quantizer: old.quantizer,
             takeover_mode: TakeoverMode::Pickup,
             custom_voct_curves: Default::default(),
-            scene_globals: false,
+            scene_scale: false,
+            scene_clock: false,
         }
     }
 }
