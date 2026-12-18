@@ -4,7 +4,11 @@ import { Tooltip } from "@heroui/tooltip";
 import { useFormContext } from "react-hook-form";
 import { Icon } from "../Icon";
 import type { Inputs } from "../SettingsTab";
-import { ControlledSelect, ControlledSlider } from "./ControlledFields";
+import {
+  ControlledSelect,
+  ControlledSlider,
+  ControlledSwitch,
+} from "./ControlledFields";
 
 interface TakeoverModeItem {
   key: latch.TakeoverMode["tag"];
@@ -74,6 +78,21 @@ export const MiscSettings = () => {
         >
           {(item) => <SelectItem>{item.value}</SelectItem>}
         </ControlledSelect>
+        <div className="flex flex-col items-start gap-2">
+          <ControlledSwitch name="sceneGlobals" control={control}>
+            <div className="flex items-center gap-1">
+              <span>Save global settings in scenes</span>
+              <Tooltip
+                content="Scenes also store and recall scale, tonic, BPM and swing. BPM is stored rounded to a whole number."
+                showArrow={true}
+              >
+                <button type="button" className="cursor-help">
+                  <Icon className="h-4 w-4" name="info" />
+                </button>
+              </Tooltip>
+            </div>
+          </ControlledSwitch>
+        </div>
       </div>
     </div>
   );

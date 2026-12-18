@@ -49,6 +49,7 @@ export interface Inputs {
   quantizerKey: Key["tag"];
   quantizerTonic: Note["tag"];
   takeoverMode: latch.TakeoverMode["tag"];
+  sceneGlobals: boolean;
   // MIDI USB
   midiUsbMode: MidiOutMode["tag"];
   midiUsbSendClock: boolean;
@@ -121,6 +122,7 @@ const SettingsForm = ({ config }: SettingsFormProps) => {
       quantizerTonic: config.quantizer.tonic.tag,
       ledBrightness: config.led_brightness,
       takeoverMode: config.takeover_mode.tag,
+      sceneGlobals: config.scene_globals,
       // MIDI USB
       midiUsbMode: midiUsb.mode,
       midiUsbSendClock: midiUsb.sendClock,
@@ -317,5 +319,6 @@ const transformFormToGlobalConfig = (
     },
     takeover_mode: { tag: formValues.takeoverMode },
     custom_voct_curves: currentConfig.custom_voct_curves,
+    scene_globals: formValues.sceneGlobals,
   };
 };

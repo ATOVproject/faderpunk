@@ -9,9 +9,10 @@ use postcard::{from_bytes, to_slice};
 use serde::{de::Error as DeError, Deserialize, Deserializer, Serialize, Serializer};
 
 use libfp::{
+    scene_globals::SceneGlobals,
     types::{CalibFile, MaxCalibration, MaxCalibrationV1},
     AuxJackMode, ClockConfig, ClockSrc, GlobalConfig, I2cMode, Layout, MidiConfig, QuantizerConfig,
-    ResetSrc, TakeoverMode, Value, APP_MAX_PARAMS, CALIB_FILE_MAGIC,
+    ResetSrc, TakeoverMode, Value, APP_MAX_PARAMS, CALIB_FILE_MAGIC, GLOBAL_CHANNELS,
 };
 
 use crate::{
@@ -28,6 +29,12 @@ const RUNTIME_STATE_RANGE: Range<u32> = GLOBAL_CONFIG_RANGE.end..384;
 const LAYOUT_RANGE: Range<u32> = RUNTIME_STATE_RANGE.end..512;
 const CALIBRATION_RANGE: Range<u32> = LAYOUT_RANGE.end..1024;
 const APP_STORAGE_RANGE: Range<u32> = CALIBRATION_RANGE.end..122_880;
+/// Per-scene global snapshots (`libfp::scene_globals`): one `SCENE_GLOBALS_STRIDE`
+/// slot per scene, carved from the unused tail of the app-storage range (apps
+/// only use `layout_id * 17 * 400` bytes, which ends well before this).
+const SCENE_GLOBALS_STRIDE: u32 = 16;
+const SCENE_GLOBALS_RANGE: Range<u32> =
+    (APP_STORAGE_RANGE.end - SCENES_PER_APP * SCENE_GLOBALS_STRIDE)..APP_STORAGE_RANGE.end;
 const APP_PARAM_RANGE: Range<u32> = APP_STORAGE_RANGE.end..SCHEMA_HEADER_RANGE.start;
 /// Reserved region at the very end of FRAM holding `SchemaHeader`. Everything
 /// before it is data laid out by the firmware version that wrote it; this
@@ -37,6 +44,16 @@ const SCHEMA_HEADER_RANGE: Range<u32> = 131_056..131_072;
 const APP_STORAGE_MAX_BYTES: u32 = 400;
 const APP_PARAMS_MAX_BYTES: u32 = 128;
 pub const SCENES_PER_APP: u32 = 16;
+
+// The scene-globals slots must not overlap any app's storage block.
+const _: () = assert!(
+    APP_STORAGE_RANGE.start + GLOBAL_CHANNELS as u32 * (SCENES_PER_APP + 1) * APP_STORAGE_MAX_BYTES
+        <= SCENE_GLOBALS_RANGE.start
+);
+const _: () = assert!(
+    libfp::scene_globals::RECORD_BYTES as u32 + 3 <= SCENE_GLOBALS_STRIDE,
+    "scene-globals record plus FRAM header must fit in one stride"
+);
 
 /// Magic bytes identifying a valid `SchemaHeader` (FaderPunk Schema Version).
 const SCHEMA_MAGIC: [u8; 4] = *b"FPSV";
@@ -100,6 +117,7 @@ impl From<GlobalConfigV0> for GlobalConfig {
             quantizer: old.quantizer,
             takeover_mode: old.takeover_mode,
             custom_voct_curves: Default::default(),
+            scene_globals: false,
         }
     }
 }
@@ -134,6 +152,7 @@ impl From<GlobalConfigV170> for GlobalConfig {
             quantizer: old.quantizer,
             takeover_mode: TakeoverMode::Pickup,
             custom_voct_curves: Default::default(),
+            scene_globals: false,
         }
     }
 }
@@ -193,6 +212,33 @@ pub async fn load_global_config() -> GlobalConfig {
         }
     }
     GlobalConfig::new()
+}
+
+pub async fn store_scene_globals(scene: u8, snapshot: &SceneGlobals) {
+    if scene as u32 >= SCENES_PER_APP {
+        return;
+    }
+    let address = SCENE_GLOBALS_RANGE.start + scene as u32 * SCENE_GLOBALS_STRIDE;
+    let bytes = snapshot.to_bytes();
+    let res = write_with(address, |buf| {
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        Ok(bytes.len())
+    })
+    .await;
+
+    if res.is_err() {
+        defmt::error!("Could not save scene globals");
+    }
+}
+
+/// `None` when the scene never saved a snapshot (or the record is unreadable).
+pub async fn load_scene_globals(scene: u8) -> Option<SceneGlobals> {
+    if scene as u32 >= SCENES_PER_APP {
+        return None;
+    }
+    let address = SCENE_GLOBALS_RANGE.start + scene as u32 * SCENE_GLOBALS_STRIDE;
+    let guard = read_data(address).await.ok()?;
+    SceneGlobals::from_bytes(guard.data())
 }
 
 pub async fn store_runtime_state(state: &RuntimeState) {

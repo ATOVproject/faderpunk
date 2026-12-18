@@ -510,6 +510,13 @@ export const Configurator = () => (
           </li>
         </List>
       </li>
+      <li>
+        <strong>Save global settings in scenes</strong>: When enabled, saving a
+        scene also stores the <strong>scale, root note, BPM and swing</strong>,
+        and recalling the scene restores them. BPM is stored as a whole number.
+        Off by default. Scenes without a stored snapshot leave these settings
+        unchanged.
+      </li>
     </List>
 
     <H4 id="settings-save-recall">Save & Recall Setup</H4>

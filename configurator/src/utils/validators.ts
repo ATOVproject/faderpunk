@@ -227,6 +227,7 @@ export const defaultGlobalConfig: GlobalConfig = {
     { counts_per_oct: 0 },
     { counts_per_oct: 0 },
   ] as GlobalConfig["custom_voct_curves"],
+  scene_globals: false,
 };
 
 // Lenient schema that validates structure but allows any valid tag values
@@ -277,6 +278,8 @@ const globalConfigSchema = z.object({
       { counts_per_oct: 0 },
       { counts_per_oct: 0 },
     ]),
+  // Absent in setup files saved before scenes could store global settings.
+  scene_globals: z.boolean().default(false),
 });
 
 export const parseGlobalConfigFromFile = (
@@ -316,6 +319,7 @@ export const parseGlobalConfigFromFile = (
       validated.custom_voct_curves[2],
       validated.custom_voct_curves[3],
     ] as GlobalConfig["custom_voct_curves"],
+    scene_globals: validated.scene_globals,
   };
 
   return config;
