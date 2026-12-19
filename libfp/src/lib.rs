@@ -20,6 +20,7 @@ pub mod fpapp_store;
 pub mod i2c_proto;
 pub mod latch;
 pub mod quantizer;
+pub mod scene_globals;
 pub mod sysex;
 pub mod types;
 pub mod utils;
@@ -739,6 +740,16 @@ pub struct GlobalConfig {
     #[n(7)]
     #[cbor(default)]
     pub custom_voct_curves: [CustomVoOctCurve; 4],
+    /// When `true`, saving a scene also stores scale and tonic, and loading it
+    /// restores them (see `scene_globals`). Off by default.
+    #[n(8)]
+    #[cbor(default)]
+    pub scene_scale: bool,
+    /// When `true`, saving a scene also stores BPM and swing, and loading it
+    /// restores them (see `scene_globals`). Off by default.
+    #[n(9)]
+    #[cbor(default)]
+    pub scene_clock: bool,
 }
 
 impl Default for GlobalConfig {
@@ -763,6 +774,8 @@ impl GlobalConfig {
             quantizer: QuantizerConfig::new(),
             takeover_mode: TakeoverMode::Pickup,
             custom_voct_curves: [CustomVoOctCurve { counts_per_oct: 0 }; 4],
+            scene_scale: false,
+            scene_clock: false,
         }
     }
 
@@ -2588,6 +2601,8 @@ mod tests {
             quantizer: decoded_v0.quantizer,
             takeover_mode: decoded_v0.takeover_mode,
             custom_voct_curves: Default::default(),
+            scene_scale: false,
+            scene_clock: false,
         };
         assert_eq!(migrated.led_brightness, 111);
 
@@ -2686,6 +2701,8 @@ mod tests {
             quantizer: decoded_v17.quantizer,
             takeover_mode: TakeoverMode::Pickup,
             custom_voct_curves: Default::default(),
+            scene_scale: false,
+            scene_clock: false,
         };
         assert_eq!(migrated.led_brightness, 111);
         assert_eq!(migrated.clock.swing_amount, 0);
