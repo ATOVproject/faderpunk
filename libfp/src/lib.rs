@@ -704,6 +704,11 @@ pub enum AuxJackMode {
     /// clocks). On Start it rises together with the Reset pulse.
     #[n(3)]
     RunGateOut,
+    /// Input: gate high runs the internal clock, gate low stops it. Same as
+    /// Start / Stop from the UI, so it only acts while the internal clock is
+    /// the one driving (not under an external clock source).
+    #[n(4)]
+    RunGateIn,
     /// Input: the jack listens for an analog clock at the given PPQN. The
     /// `Auto` and `Analog` clock sources follow the jacks in this mode.
     #[n(5)]
@@ -2506,12 +2511,28 @@ mod tests {
         original.aux = [
             AuxJackMode::ClockIn(8),
             AuxJackMode::ResetIn,
-            AuxJackMode::None,
+            AuxJackMode::RunGateIn,
         ];
         let encoded = cbor_encode_to_vec(&original);
         let decoded: GlobalConfig = minicbor::decode(&encoded).unwrap();
         assert!(decoded.aux[0] == AuxJackMode::ClockIn(8));
         assert!(decoded.aux[1] == AuxJackMode::ResetIn);
+        assert!(decoded.aux[2] == AuxJackMode::RunGateIn);
+    }
+
+    #[test]
+    fn cbor_round_trip_run_gate_in_aux_mode() {
+        let mut original = GlobalConfig::new();
+        original.aux = [
+            AuxJackMode::RunGateIn,
+            AuxJackMode::RunGateOut,
+            AuxJackMode::None,
+        ];
+        let encoded = cbor_encode_to_vec(&original);
+        let decoded: GlobalConfig = minicbor::decode(&encoded).unwrap();
+
+        assert!(decoded.aux[0] == AuxJackMode::RunGateIn);
+        assert!(decoded.aux[1] == AuxJackMode::RunGateOut);
         assert!(decoded.aux[2] == AuxJackMode::None);
     }
 

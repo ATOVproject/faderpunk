@@ -246,7 +246,8 @@ const buildAuxJackMode = (
     return { tag: "ClockIn", value: ppqn ?? 24 };
   }
   return {
-    tag: modeTag as "None" | "ResetOut" | "RunGateOut" | "ResetIn",
+    tag: modeTag as
+      "None" | "ResetOut" | "RunGateOut" | "RunGateIn" | "ResetIn",
   };
 };
 
