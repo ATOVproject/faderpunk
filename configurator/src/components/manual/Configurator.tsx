@@ -277,8 +277,10 @@ export const Configurator = () => (
         <strong>Scene + Shift</strong>.
       </li>
       <li>
-        A MIDI clock that never sent a Start is only followed while the clock is
-        already running.
+        A MIDI clock that never sent a Start never takes over the internal
+        clock, so a drum machine that streams clock all day can't hijack it. It
+        is only picked up when another source that was running the clock is
+        lost. Send a Start from the device to make it drive the clock.
       </li>
     </List>
     <List>

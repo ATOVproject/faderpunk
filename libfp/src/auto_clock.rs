@@ -16,9 +16,10 @@
 //! - A MIDI source that sent Stop is ignored until its next Start / Continue.
 //!   Otherwise a stopped host that keeps streaming clock would lock the
 //!   internal clock out.
-//! - A MIDI source that never sent Start is only followed while the clock is
-//!   already running, so a host that streams clock all day can't start the
-//!   clock by itself.
+//! - A MIDI source that never sent Start is only followed while an external
+//!   source is already running the clock (a handover). It never takes the
+//!   internal clock over, so a host that streams clock all day can't hijack
+//!   the internal clock when it is started.
 //! - The current source is kept for as long as it is live, except that a
 //!   higher-priority eligible source preempts it.
 
@@ -221,8 +222,9 @@ impl AutoSelector {
     }
 
     /// Picks the source that should drive the clock. `None` is the internal
-    /// clock. `current` is the source in use now; `running` is whether the
-    /// clock is running; `available` filters out sources that can't be used
+    /// clock. `current` is the source in use now; `running` is whether an
+    /// *external* source is running the clock (pass `false` while the
+    /// internal clock runs); `available` filters out sources that can't be used
     /// (an Aux jack that is configured as an output, for instance).
     pub fn resolve(
         &self,
@@ -286,9 +288,10 @@ mod tests {
     fn midi_clock_only_followed_while_running() {
         let mut a = AutoSelector::new();
         let t = pulses(&mut a, ClockSrc::MidiUsb, 0, 20 * MS, 5);
-        // A host streaming clock, never started, while we are stopped.
+        // A host streaming clock, never started, while the internal clock is
+        // stopped or running (the engine passes `false` for both).
         assert_eq!(a.resolve(None, t, false, ALL), None);
-        // Same host while the clock is running: join mid-stream.
+        // Same host while an external source runs the clock: take over from it.
         assert_eq!(a.resolve(None, t, true, ALL), Some(ClockSrc::MidiUsb));
     }
 
