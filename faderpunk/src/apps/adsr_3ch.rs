@@ -87,7 +87,7 @@ impl AppParams for Params {
 pub struct Storage {
     /// Attack, decay and release, and sustain fader positions, 0-4095.
     fader_saved: [u16; CHANNELS],
-    /// Gate stretch for short triggers (AD's minimum gate length), 0-4095.
+    /// Gate stretch for short triggers, 0-4095 fader position; 0 is off.
     min_gate_saved: u16,
     /// Output attenuators (ADSR, then ASR), 0-4095.
     att_saved: [u16; 2],
@@ -103,7 +103,7 @@ impl Default for Storage {
         Self {
             fader_saved: [300, 1500, 2800],
             curve_saved: [Curve::Linear; CHANNELS],
-            min_gate_saved: 1,
+            min_gate_saved: 0,
             att_saved: [4095; 2],
             muted: [false; 2],
         }
@@ -247,6 +247,16 @@ fn stage_ms(fader: u16) -> u32 {
     Curve::Exponential.at(fader) as u32 * 2 + 2
 }
 
+/// Minimum gate length for a fader position: off at 0, then an exponential
+/// curve from about 1 ms to about 4.1 s, so short gates stay easy to set.
+fn min_gate_ms(fader: u16) -> u32 {
+    if fader == 0 {
+        0
+    } else {
+        Curve::Exponential.at(fader) as u32 + 1
+    }
+}
+
 fn curve_color(curve: Curve) -> Color {
     match curve {
         Curve::Linear | Curve::Deadzone => Color::Yellow,
@@ -312,9 +322,9 @@ pub async fn run(
                 manual_gate = true;
             }
             let raw_gate = jack_gate || manual_gate || notes_held.get() > 0;
-            // As in AD, a short trigger is stretched to the minimum gate length.
+            // A short trigger is stretched to the minimum gate length (off at 0).
             if raw_gate && !raw_gate_was_high {
-                stretch_left = min_gate as u32 + 10;
+                stretch_left = min_gate_ms(min_gate);
             }
             raw_gate_was_high = raw_gate;
             stretch_left = stretch_left.saturating_sub(1);
