@@ -110,6 +110,14 @@ pub static CLOCK_RUNNING: AtomicBool = AtomicBool::new(true);
 /// the right level.
 pub static RUN_GATE_HIGH: AtomicBool = AtomicBool::new(false);
 
+/// Aux jacks (0=Atom, 1=Meteor, 2=Cube) in `RunGateIn` mode. Set by
+/// `set_aux_config`, read by the jack's pin loop.
+pub static RUN_GATE_IN: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+/// Signalled whenever an Aux jack's mode is (re)applied, so its pin loop
+/// re-reads `RUN_GATE_IN` and, for a run input, re-syncs to the gate level.
+pub static AUX_MODE_CHANGED: [Signal<CriticalSectionRawMutex, ()>; 3] =
+    [const { Signal::new() }; 3];
+
 pub static CLOCK_IN_CHANNEL: Channel<ThreadModeRawMutex, ClockInEvent, 16> = Channel::new();
 pub static TRANSPORT_CMD_CHANNEL: Channel<ThreadModeRawMutex, TransportCmd, 8> = Channel::new();
 
@@ -369,17 +377,80 @@ pub async fn start_clock(spawner: &Spawner, aux_inputs: AuxInputs) {
     spawner.spawn(metronome()).unwrap();
 }
 
+/// Settling time before the level of a run gate is read after an edge.
+const RUN_GATE_IN_DEBOUNCE_MS: u64 = 2;
+
+/// Time the MAX needs to turn a jack from an output into a high-Z input,
+/// waited before the first level read after a mode change. Tune on hardware.
+const RUN_GATE_IN_SETTLE_MS: u64 = 20;
+
+/// Pin loop of one Aux jack: clock pulses, or, when the jack is in `RunGateIn`
+/// mode, Start / Stop following the gate. Returns only through cancellation
+/// (by the caller's select), like the loop it replaces.
 pub(crate) async fn make_ext_clock_loop(pin: &mut Input<'_>, clock_src: ClockSrc) {
     let sender = SYNC_ENGINE_CHANNEL.sender();
+    let idx = match clock_src {
+        ClockSrc::Atom => 0,
+        ClockSrc::Meteor => 1,
+        _ => 2,
+    };
     loop {
-        pin.wait_for_falling_edge().await;
-        pin.wait_for_low().await;
-        sender
-            .send(SyncEngineEvent::Pulse {
-                source: clock_src,
-                timestamp: Instant::now(),
-            })
+        if RUN_GATE_IN[idx].load(Ordering::Relaxed) {
+            // The inputs are inverted: a high gate at the jack pulls the pin
+            // low, as for a clock pulse.
+            let mut last: Option<bool> = None;
+            // The MAX port may still be driving the jack as an output when
+            // the mode changes (or at boot): let it go high-Z before the
+            // first read, or the jack's own level would be taken for a gate.
+            Timer::after_millis(RUN_GATE_IN_SETTLE_MS).await;
+            loop {
+                let run = pin.is_low();
+                if last != Some(run) {
+                    last = Some(run);
+                    let cmd = if run {
+                        TransportCmd::Start
+                    } else {
+                        TransportCmd::Stop
+                    };
+                    TRANSPORT_CMD_CHANNEL.send(cmd).await;
+                    // The send can wait on a full channel: read the level
+                    // again before waiting for an edge, or one that happened
+                    // meanwhile would be lost.
+                    continue;
+                }
+                match select(pin.wait_for_any_edge(), AUX_MODE_CHANGED[idx].wait()).await {
+                    Either::First(_) => {
+                        Timer::after_millis(RUN_GATE_IN_DEBOUNCE_MS).await;
+                    }
+                    Either::Second(_) => {
+                        if !RUN_GATE_IN[idx].load(Ordering::Relaxed) {
+                            break;
+                        }
+                        // Mode re-applied: settle, then act on the level as
+                        // it is now.
+                        Timer::after_millis(RUN_GATE_IN_SETTLE_MS).await;
+                        last = None;
+                    }
+                }
+            }
+        } else {
+            select(
+                async {
+                    loop {
+                        pin.wait_for_falling_edge().await;
+                        pin.wait_for_low().await;
+                        sender
+                            .send(SyncEngineEvent::Pulse {
+                                source: clock_src,
+                                timestamp: Instant::now(),
+                            })
+                            .await;
+                    }
+                },
+                AUX_MODE_CHANGED[idx].wait(),
+            )
             .await;
+        }
     }
 }
 
@@ -862,6 +933,15 @@ async fn run_unified_clock_engine() {
                     // that is followed by silence): start its liveness
                     // deadline now, from the cold timeout.
                     next_tick_at = Instant::now() + ext_watchdog(true, new_src, None);
+                } else {
+                    // Run gate inputs were ignored while an external source
+                    // drove the clock: the internal clock follows the gate
+                    // again, so have each one report its level once more.
+                    for (flag, changed) in RUN_GATE_IN.iter().zip(AUX_MODE_CHANGED.iter()) {
+                        if flag.load(Ordering::Relaxed) {
+                            changed.signal(());
+                        }
+                    }
                 }
             }
         }};
