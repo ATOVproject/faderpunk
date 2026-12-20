@@ -233,6 +233,7 @@ export const Configurator = () => (
       <li>
         <strong>Clock Source</strong>: Choose between:
         <List>
+          <li>Auto (follows the best clock it finds, see below)</li>
           <li>Internal</li>
           <li>MIDI-In (3.5mm jack)</li>
           <li>MIDI USB</li>
@@ -248,6 +249,40 @@ export const Configurator = () => (
       <strong>24 PPQN</strong>. We're actively working on supporting additional
       resolutions.
     </p>
+    <p>
+      <strong>Auto</strong> picks the clock source for you. In order of
+      priority, it follows an analog clock on an AUX jack (Atom, Meteor or
+      Cube), then MIDI USB, then MIDI-In, and otherwise runs the internal clock.
+      The fixed sources above stay available whenever you want to force one.
+    </p>
+    <List>
+      <li>
+        An AUX jack only counts as a clock input while it is set to{" "}
+        <em>None</em> (not as an output) and is not the reset source.
+      </li>
+      <li>
+        A source takes over after a few clock pulses, or immediately on a MIDI
+        Start or Continue. A higher priority source wins, so patching a clock
+        into an AUX jack takes over from MIDI.
+      </li>
+      <li>
+        If a MIDI clock disappears without a Stop (for example a pulled cable),
+        the clock keeps running at the last tempo and passes to the next source
+        or to the internal clock. If it sends a Stop, the clock stops and that
+        source is ignored until it sends Start or Continue again.
+      </li>
+      <li>
+        If an analog clock stops, the clock stops too, as an analog clock has no
+        start or stop of its own. Start the internal clock again with{" "}
+        <strong>Scene + Shift</strong>.
+      </li>
+      <li>
+        A MIDI clock that never sent a Start never takes over the internal
+        clock, so a drum machine that streams clock all day can't hijack it. It
+        is only picked up when another source that was running the clock is
+        lost. Send a Start from the device to make it drive the clock.
+      </li>
+    </List>
     <List>
       <li>
         <strong>Reset Source</strong>: Select from:
