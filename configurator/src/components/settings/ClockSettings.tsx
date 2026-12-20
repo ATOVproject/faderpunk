@@ -24,6 +24,7 @@ interface ResetSrcItems {
 }
 
 const clockSrcItems: ClockSrcItem[] = [
+  { key: "Auto", value: "Auto", icon: "shuffle" },
   { key: "None", value: "None" },
   { key: "Atom", value: "Atom", icon: "atom", iconClass: "text-cyan-fp" },
   {
@@ -69,8 +70,12 @@ const resetSrcItems: ResetSrcItems[] = [
 export const ClockSettings = () => {
   const { control } = useFormContext<Inputs>();
   const clockSrc = useWatch({ control, name: "clockSrc" });
+  // Auto can follow any Aux input that isn't set to an output.
   const isAnalogClockSrc =
-    clockSrc === "Atom" || clockSrc === "Meteor" || clockSrc === "Cube";
+    clockSrc === "Atom" ||
+    clockSrc === "Meteor" ||
+    clockSrc === "Cube" ||
+    clockSrc === "Auto";
 
   return (
     <div className="mb-12">

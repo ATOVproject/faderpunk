@@ -11,6 +11,7 @@ use minicbor::{Decode, Encode};
 use postcard_bindgen::PostcardBindings;
 use serde::{Deserialize, Serialize};
 
+pub mod auto_clock;
 pub mod colors;
 pub mod constants;
 pub mod ext;
@@ -193,6 +194,7 @@ impl<'a> IntoIterator for &'a Layout {
     Clone, Copy, Default, PartialEq, Serialize, Deserialize, PostcardBindings, Encode, Decode,
 )]
 #[cbor(index_only)]
+#[cfg_attr(test, derive(Debug))]
 #[repr(u8)]
 pub enum ClockSrc {
     #[n(0)]
@@ -210,6 +212,11 @@ pub enum ClockSrc {
     MidiIn,
     #[n(6)]
     MidiUsb,
+    /// Follows the best live source and falls back to the internal clock:
+    /// Aux analog inputs > MIDI USB > MIDI DIN > Internal. Losing a MIDI
+    /// source hands the running clock over; losing an analog one stops it.
+    #[n(7)]
+    Auto,
 }
 
 impl From<ResetSrc> for ClockSrc {
