@@ -21,6 +21,8 @@ pub const PARAMS: usize = 5;
 
 /// Channel carrying the gate input jack and the manual gate button.
 const GATE_CHAN: usize = 0;
+/// Channel whose button, with Shift, toggles retrigger.
+const RETRIG_CHAN: usize = 1;
 /// Channel carrying the ADSR output jack. Its button also mutes.
 const OUT_CHAN: usize = CHANNELS - 2;
 /// DAC value for 0V on the -5V to +5V range.
@@ -100,6 +102,9 @@ pub struct Storage {
     curve_saved: [Curve; CHANNELS],
     /// Mute state of the ADSR and ASR outputs.
     muted: [bool; 2],
+    /// A new trigger restarts the attack even while a stretched gate is still
+    /// high. Toggled with Shift + button 1.
+    retrigger_saved: bool,
 }
 
 impl Default for Storage {
@@ -110,6 +115,7 @@ impl Default for Storage {
             min_gate_saved: 0,
             att_saved: [4095; 2],
             muted: [false; 2],
+            retrigger_saved: false,
         }
     }
 }
@@ -206,9 +212,18 @@ impl Envelope {
     }
 
     /// `ms` and `curves` hold the attack, decay and release times (full scale)
-    /// and curves.
-    fn tick(&mut self, gate: bool, ms: [u32; 3], sustain: u16, curves: [Curve; 3]) -> u16 {
-        if gate && !self.gate {
+    /// and curves. `retrigger` restarts the attack even though the gate never
+    /// went low, for a new trigger that arrives while a stretched gate is
+    /// still bridging the previous one.
+    fn tick(
+        &mut self,
+        gate: bool,
+        retrigger: bool,
+        ms: [u32; 3],
+        sustain: u16,
+        curves: [Curve; 3],
+    ) -> u16 {
+        if gate && (!self.gate || retrigger) {
             self.begin(Stage::Attack, 4095, ms[0]);
         } else if !gate && self.gate && self.stage != Stage::Idle {
             self.begin(Stage::Release, 0, ms[2]);
@@ -303,18 +318,20 @@ pub async fn run(
         let mut manual_gate = false;
         let mut raw_gate_was_high = false;
         let mut stretch_left: u32 = 0;
+        let mut gate_was_high = false;
         let mut last_midi_val = u16::MAX;
 
         loop {
             app.delay_millis(1).await;
 
-            let (saved, curve_saved, min_gate, att, muted) = storage.query(|s| {
+            let (saved, curve_saved, min_gate, att, muted, retrigger_on) = storage.query(|s| {
                 (
                     s.fader_saved,
                     s.curve_saved,
                     s.min_gate_saved,
                     s.att_saved,
                     s.muted,
+                    s.retrigger_saved,
                 )
             });
 
@@ -334,22 +351,28 @@ pub async fn run(
             }
             let raw_gate = jack_gate || manual_gate || notes_held.get() > 0;
             // A short trigger is stretched to the minimum gate length (off at 0).
-            if raw_gate && !raw_gate_was_high {
+            let new_trigger = raw_gate && !raw_gate_was_high;
+            if new_trigger {
                 stretch_left = min_gate_ms(min_gate);
             }
             raw_gate_was_high = raw_gate;
             stretch_left = stretch_left.saturating_sub(1);
             let gate = raw_gate || stretch_left > 0;
+            // A new trigger while the gate is still high (held up by the
+            // stretch) never gives the envelope a rising edge, so it would sit
+            // at sustain and miss every trigger. Restart the attack instead.
+            let retrigger = retrigger_on && new_trigger && gate_was_high;
+            gate_was_high = gate;
 
             let ms = [
                 stage_ms(saved[ATTACK]),
                 stage_ms(saved[DECAY]),
                 stage_ms(saved[RELEASE]),
             ];
-            let level = env.tick(gate, ms, saved[SUSTAIN], adsr_curves(curve_saved));
+            let level = env.tick(gate, retrigger, ms, saved[SUSTAIN], adsr_curves(curve_saved));
             // ASR: the same attack and release times, with its own curve for both,
             // held at full scale while the gate is high.
-            let asr_level = asr.tick(gate, ms, 4095, [curve_saved[ASR_CHAN]; 3]);
+            let asr_level = asr.tick(gate, retrigger, ms, 4095, [curve_saved[ASR_CHAN]; 3]);
             let out = if muted[0] {
                 0
             } else {
@@ -372,6 +395,7 @@ pub async fn run(
                 }
             }
 
+            let shift = buttons.is_shift_pressed();
             // Fader positions as dim top LEDs, the active stage in white.
             let active = match env.stage {
                 Stage::Attack => Some(ATTACK),
@@ -384,24 +408,57 @@ pub async fn run(
                 let color = curve_saved
                     .get(chan)
                     .map_or(Color::Blue, |c| curve_color(*c));
-                if active == Some(chan) {
-                    leds.set(chan, Led::Top, Color::White, Brightness::High);
-                } else {
-                    leds.set(
+                // Each LED is written once per pass with its final value: the LED
+                // task reads them concurrently, so writing the main layer first
+                // and the alt layer over it would flash the main colour.
+                let alt_value = match chan {
+                    GATE_CHAN => Some(min_gate),
+                    OUT_CHAN => Some(att[0]),
+                    ASR_CHAN => Some(att[1]),
+                    _ => None,
+                };
+                match alt_value {
+                    // Alt layer: minimum gate length and the two attenuators.
+                    Some(value) if shift => leds.set(
+                        chan,
+                        Led::Top,
+                        Color::Red,
+                        Brightness::Custom((value / 16) as u8),
+                    ),
+                    _ if active == Some(chan) => {
+                        leds.set(chan, Led::Top, Color::White, Brightness::High)
+                    }
+                    _ => leds.set(
                         chan,
                         Led::Top,
                         color,
                         Brightness::Custom((position / 32) as u8),
-                    );
+                    ),
                 }
-                // Button colour shows the channel's curve, as in AD. A muted
-                // output's button goes dark.
-                let chan_muted = (chan == OUT_CHAN && muted[0]) || (chan == ASR_CHAN && muted[1]);
-                match curve_saved.get(chan) {
-                    Some(c) if !chan_muted => {
-                        leds.set(chan, Led::Button, curve_color(*c), Brightness::Mid)
+                if shift {
+                    // Buttons on the alt layer: off when they do nothing,
+                    // otherwise dim when inactive and mid brightness when active.
+                    let state = match chan {
+                        GATE_CHAN => Some(manual_gate),
+                        RETRIG_CHAN => Some(retrigger_on),
+                        _ => None,
+                    };
+                    match state {
+                        Some(true) => leds.set(chan, Led::Button, Color::Red, Brightness::Mid),
+                        Some(false) => leds.set(chan, Led::Button, Color::Red, Brightness::Low),
+                        None => leds.unset(chan, Led::Button),
                     }
-                    _ => leds.unset(chan, Led::Button),
+                } else {
+                    // Button colour shows the channel's curve, as in AD. A muted
+                    // output's button goes dark.
+                    let chan_muted =
+                        (chan == OUT_CHAN && muted[0]) || (chan == ASR_CHAN && muted[1]);
+                    match curve_saved.get(chan) {
+                        Some(c) if !chan_muted => {
+                            leds.set(chan, Led::Button, curve_color(*c), Brightness::Mid)
+                        }
+                        _ => leds.unset(chan, Led::Button),
+                    }
                 }
             }
             leds.set(
@@ -422,21 +479,6 @@ pub async fn run(
                 Color::White,
                 Brightness::Custom((asr_out / 16) as u8),
             );
-            if buttons.is_shift_pressed() {
-                // Alt layer: minimum gate length and the two attenuators.
-                for (chan, value) in [
-                    (GATE_CHAN, min_gate),
-                    (OUT_CHAN, att[0]),
-                    (ASR_CHAN, att[1]),
-                ] {
-                    leds.set(
-                        chan,
-                        Led::Top,
-                        Color::Red,
-                        Brightness::Custom((value / 16) as u8),
-                    );
-                }
-            }
             leds.set(
                 GATE_CHAN,
                 Led::Bottom,
@@ -490,11 +532,15 @@ pub async fn run(
 
     // A tap cycles that channel's curve. On the two output channels it waits for the
     // release first, so a long press (handled below) can mute instead. Shift +
-    // button 0 is the manual gate, read directly in the main loop.
+    // button 0 is the manual gate, read directly in the main loop; Shift +
+    // button 1 toggles retrigger.
     let button_handler = async {
         loop {
             let (chan, shift) = buttons.wait_for_any_down().await;
             if shift {
+                if chan == RETRIG_CHAN {
+                    storage.modify_and_save(|s| s.retrigger_saved = !s.retrigger_saved);
+                }
                 continue;
             }
             if chan == OUT_CHAN || chan == ASR_CHAN {
