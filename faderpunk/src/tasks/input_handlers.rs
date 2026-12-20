@@ -1,10 +1,11 @@
 use embassy_executor::Spawner;
-use libfp::{Brightness, Color, GlobalConfig, Key, Note};
+use libfp::{scene_globals::SceneGlobals, Brightness, Color, GlobalConfig, Key, Note};
 use portable_atomic::{AtomicU8, Ordering};
 
 use crate::app::Led;
 use crate::events::{InputEvent, EVENT_PUBSUB};
-use crate::tasks::global_config::get_global_config;
+use crate::storage::{load_scene_globals, store_scene_globals};
+use crate::tasks::global_config::{get_global_config, GLOBAL_CONFIG_WATCH};
 use crate::tasks::leds::{clear_led_overlay, set_led_overlay_mode, LedMode};
 
 static LAST_SCENE: AtomicU8 = AtomicU8::new(u8::MAX);
@@ -50,6 +51,7 @@ async fn run_input_handlers() {
                     LedMode::FlashThenStatic(Color::Green, 2, Color::Green, Brightness::Mid),
                 )
                 .await;
+                restore_scene_globals(scene).await;
             }
             InputEvent::LoadSceneFromMidi(scene) => {
                 let old = LAST_SCENE.swap(scene, Ordering::Relaxed);
@@ -62,6 +64,7 @@ async fn run_input_handlers() {
                     LedMode::Flash(Color::Green, Some(2)),
                 )
                 .await;
+                restore_scene_globals(scene).await;
             }
             InputEvent::SaveScene(scene) => {
                 let old = LAST_SCENE.swap(scene, Ordering::Relaxed);
@@ -79,6 +82,7 @@ async fn run_input_handlers() {
                     LedMode::FlashThenStatic(Color::Red, 3, Color::Green, Brightness::Mid),
                 )
                 .await;
+                store_scene_globals_snapshot(scene).await;
             }
             InputEvent::SceneButtonDown => {
                 // Suppress all app LEDs to create a "settings page"
@@ -121,6 +125,33 @@ async fn run_input_handlers() {
             _ => {}
         }
     }
+}
+
+/// Saves the scale/tonic and/or BPM/swing for `scene`, for whichever the user
+/// enabled.
+async fn store_scene_globals_snapshot(scene: u8) {
+    let config = get_global_config();
+    let snapshot = SceneGlobals::capture(&config, config.scene_scale, config.scene_clock);
+    if !snapshot.is_empty() {
+        store_scene_globals(scene, &snapshot).await;
+    }
+}
+
+/// Restores what `store_scene_globals_snapshot` saved, for whichever groups are
+/// enabled now and were stored with the scene. The config watch then drives the
+/// quantizer, clock, LEDs and persistence like any other config change.
+async fn restore_scene_globals(scene: u8) {
+    let config = get_global_config();
+    if !config.scene_scale && !config.scene_clock {
+        return;
+    }
+    let Some(snapshot) = load_scene_globals(scene).await else {
+        return;
+    };
+    let snapshot = snapshot.retain(config.scene_scale, config.scene_clock);
+    GLOBAL_CONFIG_WATCH
+        .sender()
+        .send_if_modified(|config| config.as_mut().is_some_and(|c| snapshot.apply(c)));
 }
 
 pub async fn show_scale_keyboard(key: Key, tonic: Note) {
