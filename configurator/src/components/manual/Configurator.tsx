@@ -390,7 +390,8 @@ export const Configurator = () => (
     <p>
       Configure AUX jacks as <strong>clock outputs</strong>,{" "}
       <strong>reset outputs</strong>, <strong>run gate outputs</strong>,{" "}
-      <strong>clock inputs</strong> or <strong>reset inputs</strong>.
+      <strong>run gate inputs</strong>, <strong>clock inputs</strong> or{" "}
+      <strong>reset inputs</strong>.
     </p>
     <p>
       A clock input listens for an analog clock at the PPQN you choose under it.
@@ -405,6 +406,14 @@ export const Configurator = () => (
       can also serve as a reset trigger. With an analog clock input, it goes
       high just before the first clock pulse comes through and low shortly after
       the pulses stop.
+    </p>
+    <p>
+      A run gate input starts and stops the internal clock from a gate. A high
+      gate starts the clock from the beginning, as with Start, and a low gate
+      stops it. It does the same as <strong>Scene + Shift</strong>, so it only
+      controls the internal clock and is ignored while the clock source is MIDI
+      or an analog clock. The clock follows the gate level when the mode is set
+      and at power-up.
     </p>
     <p>
       <strong>Available clock output resolutions:</strong>

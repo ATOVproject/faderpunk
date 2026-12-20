@@ -18,6 +18,7 @@ const auxJackModeItems: AuxJackModeItem[] = [
   { key: "ClockOut", value: "Clock out" },
   { key: "ResetOut", value: "Reset out" },
   { key: "RunGateOut", value: "Run gate out" },
+  { key: "RunGateIn", value: "Run gate in" },
   { key: "ClockIn", value: "Clock in" },
   { key: "ResetIn", value: "Reset in" },
 ];
