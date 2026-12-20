@@ -184,7 +184,8 @@ pub(crate) async fn set_aux_config(aux_port: usize, aux_jack_mode: &AuxJackMode)
             };
             MAX_CHANNEL.send(level).await;
         }
-        AuxJackMode::None => {
+        // High-Z, so the jack's GPIO pin hears the incoming clock or reset.
+        AuxJackMode::None | AuxJackMode::ClockIn(_) | AuxJackMode::ResetIn => {
             MAX_CHANNEL
                 .send(MaxCmd::ConfigurePort {
                     port,
