@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.14.0 (2026-12-21)
+
+### Features
+
+- AD Envelope — separate MIDI In and MIDI Out channels (#724)
+- Configurator — hide params that don't apply to the current mode (#725)
+- add ADSR 3ch and ADSR 4ch apps, moved from the community apps (#751)
+- Aux jacks — add a Run gate out mode that is high while the clock is running (#760)
+- Scenes — save and recall scale/tonic and tempo/swing (#763)
+- Auto clock source (Aux > USB > DIN > Internal) (#762)
+- Analog clock source, Clock in and Reset in Aux modes, Run gate in mode (#767)
+
+### Fixes
+
+- Manual — list Scene before Shift, matching the panel (#744)
+- libfp + firmware — satisfy rustfmt/clippy from Rust 1.100.1 (#747)
+- Turing+ — clock input stays at 0-10V regardless of the Range setting (#750)
+- Clock apps — LEDs turn off when the clock stops (#748)
+- MIDI to CV — Velocity restores on unmute, Velocity on Gate follows velocity (#749)
+- Reset out — consistent 2 ms lead before the first clock out on MIDI Start, and the Run gate rises with the reset pulse (#761)
+- ADSR 3ch/4ch — gate time off by default with a finer curve, optional retrigger (#766)
+
 ## 1.14.0-beta.0 (2026-12-21)
 
 ### Features
