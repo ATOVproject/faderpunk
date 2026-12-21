@@ -1,10 +1,11 @@
 import type { AuxJackMode, ClockDivision } from "@atov/fp-config";
-import { SelectItem } from "@heroui/select";
-import { useFormContext } from "react-hook-form";
+import { Select, SelectItem } from "@heroui/select";
+import { useEffect } from "react";
+import { Controller, useFormContext } from "react-hook-form";
 
 import { Icon } from "../Icon";
+import { selectProps } from "../input/defaultProps";
 import type { Inputs } from "../SettingsTab";
-import { useEffect } from "react";
 import { ControlledSelect } from "./ControlledFields";
 
 interface AuxJackModeItem {
@@ -16,7 +17,55 @@ const auxJackModeItems: AuxJackModeItem[] = [
   { key: "None", value: "None" },
   { key: "ClockOut", value: "Clock out" },
   { key: "ResetOut", value: "Reset out" },
+  { key: "RunGateOut", value: "Run gate out" },
+  { key: "RunGateIn", value: "Run gate in" },
+  { key: "ClockIn", value: "Clock in" },
+  { key: "ResetIn", value: "Reset in" },
 ];
+
+// Integral ratios of the internal 24 PPQN clock: divisors are multiplied up,
+// multiples divided down. Must stay in sync with the firmware's
+// `effective_ppqn` and the validator in utils/validators.ts.
+const clockInPpqnItems = [
+  { key: "1", value: "1 PPQN (quarter notes)" },
+  { key: "2", value: "2 PPQN (8th notes)" },
+  { key: "3", value: "3 PPQN (8th triplets)" },
+  { key: "4", value: "4 PPQN (16th notes)" },
+  { key: "6", value: "6 PPQN (16th triplets)" },
+  { key: "8", value: "8 PPQN (32nd notes)" },
+  { key: "12", value: "12 PPQN (32nd triplets)" },
+  { key: "24", value: "24 PPQN (MIDI / DIN sync)" },
+  { key: "48", value: "48 PPQN" },
+  { key: "96", value: "96 PPQN" },
+];
+
+type PpqnField = "auxAtomPpqn" | "auxMeteorPpqn" | "auxCubePpqn";
+
+const ClockInPpqn = ({ name }: { name: PpqnField }) => {
+  const { control } = useFormContext<Inputs>();
+  return (
+    <Controller
+      name={name}
+      control={control}
+      render={({ field }) => (
+        <Select
+          {...selectProps}
+          label="Clock PPQN"
+          placeholder="Clock PPQN"
+          selectedKeys={[String(field.value ?? 24)]}
+          onSelectionChange={(keys) => {
+            if (keys.currentKey) {
+              field.onChange(Number(keys.currentKey));
+            }
+          }}
+          items={clockInPpqnItems}
+        >
+          {(item) => <SelectItem>{item.value}</SelectItem>}
+        </Select>
+      )}
+    />
+  );
+};
 
 interface DivisionItem {
   key: ClockDivision["tag"];
@@ -39,25 +88,36 @@ const auxDivisionItems: DivisionItem[] = [
 export const AuxSettings = () => {
   const { control, setValue, watch } = useFormContext<Inputs>();
 
-  const [clockSrc, resetSrc] = watch(["clockSrc", "resetSrc"]);
-
   const [atomMode, meteorMode, cubeMode] = watch([
     "auxAtom",
     "auxMeteor",
     "auxCube",
   ]);
 
+  // Only Auto and Analog listen to an analog clock: with Internal or a MIDI
+  // clock source there is nothing a Clock in jack could drive.
+  const clockSrc = watch("clockSrc");
+  const clockInAllowed = clockSrc === "Auto" || clockSrc === "Analog";
+  const clockInProps = {
+    disabledKeys: clockInAllowed ? [] : ["ClockIn"],
+  };
+
   useEffect(() => {
-    if (clockSrc === "Atom" || resetSrc === "Atom") {
-      setValue("auxAtom", "None");
+    if (clockInAllowed) {
+      return;
     }
-    if (clockSrc === "Meteor" || resetSrc === "Meteor") {
-      setValue("auxMeteor", "None");
-    }
-    if (clockSrc === "Cube" || resetSrc === "Cube") {
-      setValue("auxCube", "None");
-    }
-  }, [clockSrc, resetSrc, setValue]);
+    (
+      [
+        ["auxAtom", atomMode],
+        ["auxMeteor", meteorMode],
+        ["auxCube", cubeMode],
+      ] as const
+    ).forEach(([name, mode]) => {
+      if (mode === "ClockIn") {
+        setValue(name, "None", { shouldDirty: true });
+      }
+    });
+  }, [clockInAllowed, atomMode, meteorMode, cubeMode, setValue]);
 
   return (
     <div className="mb-12">
@@ -70,7 +130,7 @@ export const AuxSettings = () => {
             name="auxAtom"
             control={control}
             items={auxJackModeItems}
-            isDisabled={clockSrc === "Atom" || resetSrc === "Atom"}
+            selectProps={clockInProps}
             label={
               <div className="flex items-center">
                 <Icon className="text-cyan-fp h-4 w-4" name="atom" />
@@ -81,6 +141,7 @@ export const AuxSettings = () => {
           >
             {(item) => <SelectItem>{item.value}</SelectItem>}
           </ControlledSelect>
+          {atomMode == "ClockIn" && <ClockInPpqn name="auxAtomPpqn" />}
           {atomMode == "ClockOut" && (
             <ControlledSelect
               name="auxAtomDiv"
@@ -98,7 +159,7 @@ export const AuxSettings = () => {
             name="auxMeteor"
             control={control}
             items={auxJackModeItems}
-            isDisabled={clockSrc === "Meteor" || resetSrc === "Meteor"}
+            selectProps={clockInProps}
             label={
               <div className="flex items-center">
                 <Icon className="text-yellow-fp h-4 w-4" name="meteor" />
@@ -109,6 +170,7 @@ export const AuxSettings = () => {
           >
             {(item) => <SelectItem>{item.value}</SelectItem>}
           </ControlledSelect>
+          {meteorMode == "ClockIn" && <ClockInPpqn name="auxMeteorPpqn" />}
           {meteorMode == "ClockOut" && (
             <ControlledSelect
               name="auxMeteorDiv"
@@ -126,7 +188,7 @@ export const AuxSettings = () => {
             name="auxCube"
             control={control}
             items={auxJackModeItems}
-            isDisabled={clockSrc === "Cube" || resetSrc === "Cube"}
+            selectProps={clockInProps}
             label={
               <div className="flex items-center">
                 <Icon className="text-pink-fp h-4 w-4" name="cube" />
@@ -137,6 +199,7 @@ export const AuxSettings = () => {
           >
             {(item) => <SelectItem>{item.value}</SelectItem>}
           </ControlledSelect>
+          {cubeMode == "ClockIn" && <ClockInPpqn name="auxCubePpqn" />}
           {cubeMode == "ClockOut" && (
             <ControlledSelect
               name="auxCubeDiv"
