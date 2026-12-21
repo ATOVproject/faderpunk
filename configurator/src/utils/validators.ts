@@ -189,7 +189,7 @@ export const defaultGlobalConfig: GlobalConfig = {
     { tag: "None" },
   ],
   clock: {
-    clock_src: { tag: "Internal" },
+    clock_src: { tag: "Auto" },
     ext_ppqn: 24,
     reset_src: { tag: "None" },
     internal_bpm: 120.0,
@@ -227,6 +227,8 @@ export const defaultGlobalConfig: GlobalConfig = {
     { counts_per_oct: 0 },
     { counts_per_oct: 0 },
   ] as GlobalConfig["custom_voct_curves"],
+  scene_scale: false,
+  scene_clock: false,
 };
 
 // Lenient schema that validates structure but allows any valid tag values
@@ -277,6 +279,9 @@ const globalConfigSchema = z.object({
       { counts_per_oct: 0 },
       { counts_per_oct: 0 },
     ]),
+  // Absent in setup files saved before scenes could store global settings.
+  scene_scale: z.boolean().default(false),
+  scene_clock: z.boolean().default(false),
 });
 
 export const parseGlobalConfigFromFile = (
@@ -316,6 +321,8 @@ export const parseGlobalConfigFromFile = (
       validated.custom_voct_curves[2],
       validated.custom_voct_curves[3],
     ] as GlobalConfig["custom_voct_curves"],
+    scene_scale: validated.scene_scale,
+    scene_clock: validated.scene_clock,
   };
 
   return config;
