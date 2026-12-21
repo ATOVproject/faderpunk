@@ -2146,9 +2146,9 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "ws2812-async"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7c5ad5e4bdc121601e401fdf7271b312dc0fa066ba7d1d6a899e65b3a3b723d"
+checksum = "24e47e0e4aaf453c95a529eb9492d2e467ed24f043e510b987a88910bf4a16c0"
 dependencies = [
  "embedded-hal-async",
  "smart-leds-trait",
