@@ -16,13 +16,13 @@ use libfp::{
     Param, Value, APP_MAX_PARAMS, FPAPP_CHUNK_BLOCKS, FPAPP_CHUNK_BLOCK_SIZE, FPAPP_CHUNK_SIZE,
     GLOBAL_CHANNELS,
 };
-use max11300::config::{ConfigMode0, ConfigMode3, ConfigMode5, Mode, Port, DACRANGE};
+use max11300::config::{ConfigMode0, ConfigMode5, Mode, Port, DACRANGE};
 
 use crate::apps::{get_channels, get_config, REGISTERED_APP_IDS};
 use crate::fpapps::FPAPP_STORE;
 use crate::layout::{EvictionCmd, LAYOUT_EVICTION_REQ, LAYOUT_EVICTION_RES, LAYOUT_WATCH};
 use crate::storage::{factory_reset, store_layout};
-use crate::tasks::global_config::{get_global_config, GLOBAL_CONFIG_WATCH};
+use crate::tasks::global_config::{get_global_config, set_aux_config, GLOBAL_CONFIG_WATCH};
 use crate::tasks::max::{MaxCmd, MAX_CHANNEL, MAX_VALUES_DAC};
 use crate::tasks::midi::{SharedUsbSender, CONFIG_CABLE};
 use crate::tasks::voct_freq::{VOCT_MEASURE_REQ, VOCT_MEASURE_RES};
@@ -918,7 +918,7 @@ async fn handle_measure_voct(
     let aux_port = Port::try_from(17 + aux_idx).unwrap();
     let aux_was_active = matches!(
         get_global_config().aux[aux_idx],
-        AuxJackMode::ClockOut(_) | AuxJackMode::ResetOut
+        AuxJackMode::ClockOut(_) | AuxJackMode::ResetOut | AuxJackMode::RunGateOut
     );
     if aux_was_active {
         MAX_CHANNEL
@@ -986,13 +986,7 @@ async fn handle_measure_voct(
 
     // Restore the AUX port to GPO mode if it was active before measurement.
     if aux_was_active {
-        MAX_CHANNEL
-            .send(MaxCmd::ConfigurePort {
-                port: aux_port,
-                mode: Mode::Mode3(ConfigMode3),
-                gpo_level: Some(2048),
-            })
-            .await;
+        set_aux_config(aux_idx, &get_global_config().aux[aux_idx]).await;
     }
 
     if let Some(evicted) = evicted {

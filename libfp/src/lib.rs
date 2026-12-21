@@ -11,6 +11,7 @@ use minicbor::{Decode, Encode};
 use postcard_bindgen::PostcardBindings;
 use serde::{Deserialize, Serialize};
 
+pub mod auto_clock;
 pub mod colors;
 pub mod constants;
 pub mod ext;
@@ -20,6 +21,7 @@ pub mod fpapp_store;
 pub mod i2c_proto;
 pub mod latch;
 pub mod quantizer;
+pub mod scene_globals;
 pub mod sysex;
 pub mod types;
 pub mod utils;
@@ -192,6 +194,7 @@ impl<'a> IntoIterator for &'a Layout {
     Clone, Copy, Default, PartialEq, Serialize, Deserialize, PostcardBindings, Encode, Decode,
 )]
 #[cbor(index_only)]
+#[cfg_attr(test, derive(Debug))]
 #[repr(u8)]
 pub enum ClockSrc {
     #[n(0)]
@@ -202,13 +205,24 @@ pub enum ClockSrc {
     Meteor,
     #[n(3)]
     Cube,
-    #[default]
     #[n(4)]
     Internal,
     #[n(5)]
     MidiIn,
     #[n(6)]
     MidiUsb,
+    /// Follows the best live source and falls back to the internal clock:
+    /// Aux analog inputs > MIDI USB > MIDI DIN > Internal. Losing a MIDI
+    /// source hands the running clock over; losing an analog one stops it.
+    #[default]
+    #[n(7)]
+    Auto,
+    /// Follows an analog clock on the Aux jacks set to `ClockIn` (Atom, then
+    /// Meteor, then Cube). Replaces the fixed Atom / Meteor / Cube sources,
+    /// which `GlobalConfig::validate` migrates. Never falls back to MIDI or
+    /// the internal clock: when the pulses stop, the clock stops.
+    #[n(8)]
+    Analog,
 }
 
 impl From<ResetSrc> for ClockSrc {
@@ -606,7 +620,7 @@ impl ClockConfig {
     pub const fn new() -> Self {
         Self {
             ext_ppqn: 24,
-            clock_src: ClockSrc::Internal,
+            clock_src: ClockSrc::Auto,
             reset_src: ResetSrc::None,
             internal_bpm: 120.0,
             swing_amount: 0,
@@ -685,6 +699,24 @@ pub enum AuxJackMode {
     ClockOut(#[n(0)] ClockDivision),
     #[n(2)]
     ResetOut,
+    /// Gate that is high while the clock is running (between Start/Continue
+    /// and Stop on internal and MIDI clocks; while pulses arrive on analog
+    /// clocks). On Start it rises together with the Reset pulse.
+    #[n(3)]
+    RunGateOut,
+    /// Input: gate high runs the internal clock, gate low stops it. Same as
+    /// Start / Stop from the UI, so it only acts while the internal clock is
+    /// the one driving (not under an external clock source).
+    #[n(4)]
+    RunGateIn,
+    /// Input: the jack listens for an analog clock at the given PPQN. The
+    /// `Auto` and `Analog` clock sources follow the jacks in this mode.
+    #[n(5)]
+    ClockIn(#[n(0)] u8),
+    /// Input: a pulse on the jack resets the clock. Replaces the Atom /
+    /// Meteor / Cube reset sources, which `GlobalConfig::validate` migrates.
+    #[n(6)]
+    ResetIn,
 }
 
 /// `GlobalConfig` is persisted to FRAM as CBOR. To keep the on-FRAM format
@@ -734,6 +766,16 @@ pub struct GlobalConfig {
     #[n(7)]
     #[cbor(default)]
     pub custom_voct_curves: [CustomVoOctCurve; 4],
+    /// When `true`, saving a scene also stores scale and tonic, and loading it
+    /// restores them (see `scene_globals`). Off by default.
+    #[n(8)]
+    #[cbor(default)]
+    pub scene_scale: bool,
+    /// When `true`, saving a scene also stores BPM and swing, and loading it
+    /// restores them (see `scene_globals`). Off by default.
+    #[n(9)]
+    #[cbor(default)]
+    pub scene_clock: bool,
 }
 
 impl Default for GlobalConfig {
@@ -758,33 +800,45 @@ impl GlobalConfig {
             quantizer: QuantizerConfig::new(),
             takeover_mode: TakeoverMode::Pickup,
             custom_voct_curves: [CustomVoOctCurve { counts_per_oct: 0 }; 4],
+            scene_scale: false,
+            scene_clock: false,
         }
     }
 
+    /// Brings a config saved by an older firmware up to date.
+    ///
+    /// - A clock source of `None` becomes the default (`Auto`).
+    /// - A fixed Atom / Meteor / Cube clock source becomes `Analog`, and that
+    ///   jack becomes a `ClockIn` at the old global External PPQN.
+    /// - A reset source on Atom / Meteor / Cube becomes a `ResetIn` jack. If
+    ///   the same jack is also the clock input, it stays a clock input.
+    ///
+    /// Idempotent: a config that is already up to date is left alone.
     pub const fn validate(&mut self) {
         match self.clock.clock_src {
-            ClockSrc::Atom => {
-                self.aux[0] = AuxJackMode::None;
-            }
-            ClockSrc::Meteor => {
-                self.aux[1] = AuxJackMode::None;
-            }
-            ClockSrc::Cube => {
-                self.aux[2] = AuxJackMode::None;
-            }
+            ClockSrc::None => self.clock.clock_src = ClockSrc::Auto,
+            ClockSrc::Atom => self.migrate_clock_jack(0),
+            ClockSrc::Meteor => self.migrate_clock_jack(1),
+            ClockSrc::Cube => self.migrate_clock_jack(2),
             _ => {}
         }
         match self.clock.reset_src {
-            ResetSrc::Atom => {
-                self.aux[0] = AuxJackMode::None;
-            }
-            ResetSrc::Meteor => {
-                self.aux[1] = AuxJackMode::None;
-            }
-            ResetSrc::Cube => {
-                self.aux[2] = AuxJackMode::None;
-            }
-            _ => {}
+            ResetSrc::Atom => self.migrate_reset_jack(0),
+            ResetSrc::Meteor => self.migrate_reset_jack(1),
+            ResetSrc::Cube => self.migrate_reset_jack(2),
+            ResetSrc::None => {}
+        }
+    }
+
+    const fn migrate_clock_jack(&mut self, jack: usize) {
+        self.clock.clock_src = ClockSrc::Analog;
+        self.aux[jack] = AuxJackMode::ClockIn(self.clock.ext_ppqn);
+    }
+
+    const fn migrate_reset_jack(&mut self, jack: usize) {
+        self.clock.reset_src = ResetSrc::None;
+        if !matches!(self.aux[jack], AuxJackMode::ClockIn(_)) {
+            self.aux[jack] = AuxJackMode::ResetIn;
         }
     }
 
@@ -2377,6 +2431,128 @@ mod tests {
     }
 
     #[test]
+    fn default_clock_source_is_auto() {
+        assert!(GlobalConfig::new().clock.clock_src == ClockSrc::Auto);
+        assert!(ClockSrc::default() == ClockSrc::Auto);
+    }
+
+    #[test]
+    fn validate_replaces_none_clock_source_with_default() {
+        let mut config = GlobalConfig::new();
+        config.clock.clock_src = ClockSrc::None;
+        config.validate();
+        assert!(config.clock.clock_src == ClockSrc::Auto);
+
+        // Every other choice is left alone.
+        config.clock.clock_src = ClockSrc::Internal;
+        config.validate();
+        assert!(config.clock.clock_src == ClockSrc::Internal);
+    }
+
+    #[test]
+    fn validate_migrates_fixed_analog_clock_and_reset_sources() {
+        // As saved by an older firmware: Meteor is the clock at 4 PPQN, Cube
+        // the reset source, and both jacks were forced to `None`.
+        let mut config = GlobalConfig::new();
+        config.clock.clock_src = ClockSrc::Meteor;
+        config.clock.ext_ppqn = 4;
+        config.clock.reset_src = ResetSrc::Cube;
+        config.aux = [
+            AuxJackMode::ClockOut(ClockDivision::_1),
+            AuxJackMode::None,
+            AuxJackMode::None,
+        ];
+        config.validate();
+        assert!(config.clock.clock_src == ClockSrc::Analog);
+        assert!(config.clock.reset_src == ResetSrc::None);
+        assert!(config.aux[0] == AuxJackMode::ClockOut(ClockDivision::_1));
+        assert!(config.aux[1] == AuxJackMode::ClockIn(4));
+        assert!(config.aux[2] == AuxJackMode::ResetIn);
+
+        // Running it again changes nothing (an edited PPQN stays).
+        config.aux[1] = AuxJackMode::ClockIn(24);
+        config.validate();
+        assert!(config.aux[1] == AuxJackMode::ClockIn(24));
+        assert!(config.clock.clock_src == ClockSrc::Analog);
+    }
+
+    #[test]
+    fn validate_keeps_clock_in_when_the_reset_source_is_the_same_jack() {
+        let mut config = GlobalConfig::new();
+        config.clock.clock_src = ClockSrc::Atom;
+        config.clock.reset_src = ResetSrc::Atom;
+        config.validate();
+        assert!(config.clock.clock_src == ClockSrc::Analog);
+        assert!(config.clock.reset_src == ResetSrc::None);
+        assert!(config.aux[0] == AuxJackMode::ClockIn(24));
+    }
+
+    #[test]
+    fn validate_leaves_other_clock_sources_alone() {
+        for src in [
+            ClockSrc::Auto,
+            ClockSrc::Analog,
+            ClockSrc::Internal,
+            ClockSrc::MidiIn,
+            ClockSrc::MidiUsb,
+        ] {
+            let mut config = GlobalConfig::new();
+            config.clock.clock_src = src;
+            let aux = config.aux.clone();
+            config.validate();
+            assert!(config.clock.clock_src == src);
+            assert!(config.aux == aux);
+        }
+    }
+
+    #[test]
+    fn cbor_round_trip_clock_in_and_reset_in_aux_modes() {
+        let mut original = GlobalConfig::new();
+        original.aux = [
+            AuxJackMode::ClockIn(8),
+            AuxJackMode::ResetIn,
+            AuxJackMode::RunGateIn,
+        ];
+        let encoded = cbor_encode_to_vec(&original);
+        let decoded: GlobalConfig = minicbor::decode(&encoded).unwrap();
+        assert!(decoded.aux[0] == AuxJackMode::ClockIn(8));
+        assert!(decoded.aux[1] == AuxJackMode::ResetIn);
+        assert!(decoded.aux[2] == AuxJackMode::RunGateIn);
+    }
+
+    #[test]
+    fn cbor_round_trip_run_gate_in_aux_mode() {
+        let mut original = GlobalConfig::new();
+        original.aux = [
+            AuxJackMode::RunGateIn,
+            AuxJackMode::RunGateOut,
+            AuxJackMode::None,
+        ];
+        let encoded = cbor_encode_to_vec(&original);
+        let decoded: GlobalConfig = minicbor::decode(&encoded).unwrap();
+
+        assert!(decoded.aux[0] == AuxJackMode::RunGateIn);
+        assert!(decoded.aux[1] == AuxJackMode::RunGateOut);
+        assert!(decoded.aux[2] == AuxJackMode::None);
+    }
+
+    #[test]
+    fn cbor_round_trip_run_gate_out_aux_mode() {
+        let mut original = GlobalConfig::new();
+        original.aux = [
+            AuxJackMode::RunGateOut,
+            AuxJackMode::ClockOut(ClockDivision::_24),
+            AuxJackMode::ResetOut,
+        ];
+        let encoded = cbor_encode_to_vec(&original);
+        let decoded: GlobalConfig = minicbor::decode(&encoded).unwrap();
+
+        assert!(decoded.aux[0] == AuxJackMode::RunGateOut);
+        assert!(decoded.aux[1] == AuxJackMode::ClockOut(ClockDivision::_24));
+        assert!(decoded.aux[2] == AuxJackMode::ResetOut);
+    }
+
+    #[test]
     fn cbor_field_added_decodes_with_default() {
         // V1: a struct shaped like an "older" version.
         #[derive(Encode, Decode)]
@@ -2567,6 +2743,8 @@ mod tests {
             quantizer: decoded_v0.quantizer,
             takeover_mode: decoded_v0.takeover_mode,
             custom_voct_curves: Default::default(),
+            scene_scale: false,
+            scene_clock: false,
         };
         assert_eq!(migrated.led_brightness, 111);
 
@@ -2665,6 +2843,8 @@ mod tests {
             quantizer: decoded_v17.quantizer,
             takeover_mode: TakeoverMode::Pickup,
             custom_voct_curves: Default::default(),
+            scene_scale: false,
+            scene_clock: false,
         };
         assert_eq!(migrated.led_brightness, 111);
         assert_eq!(migrated.clock.swing_amount, 0);

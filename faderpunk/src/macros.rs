@@ -55,7 +55,7 @@ macro_rules! register_apps {
         /// spawned once at boot — measured the same way as
         /// BUILTIN_POOL_BYTES (readelf --debug-dump=info on a release
         /// build, TaskPool<F, N> DW_AT_byte_size).
-        const SYSTEM_TASK_BYTES: u32 = 30_456;
+        const SYSTEM_TASK_BYTES: u32 = 30_480;
         /// run_fpapp's pool (fpapp_runtime::__run_fpapp_task, pool_size
         /// GLOBAL_CHANNELS) — one allocation, on the first FPApp spawn
         /// ever, any slot or app. Measured the same way; notably larger

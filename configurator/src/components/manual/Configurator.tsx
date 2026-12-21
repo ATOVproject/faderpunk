@@ -233,35 +233,63 @@ export const Configurator = () => (
       <li>
         <strong>Clock Source</strong>: Choose between:
         <List>
+          <li>
+            Auto (the default; follows the best clock it finds, see below)
+          </li>
+          <li>Analog (a clock on an AUX jack, see below)</li>
           <li>Internal</li>
           <li>MIDI-In (3.5mm jack)</li>
           <li>MIDI USB</li>
-          <li>
-            Analog AUX jacks (Atom, Meteor, Cube) on the right side of the
-            device
-          </li>
         </List>
       </li>
     </List>
     <p>
-      ⚠️ Currently, the only supported analog clock input resolution is{" "}
-      <strong>24 PPQN</strong>. We're actively working on supporting additional
-      resolutions.
+      <strong>Analog</strong> follows a clock patched into an AUX jack that is
+      set to <em>Clock in</em> (Atom first, then Meteor, then Cube). Set the
+      resolution of the incoming clock on the jack itself: it is set per jack,
+      from 1 to 96 PPQN, and below 24 the clock is multiplied up. With Analog
+      the pulses are the transport: when they stop, the clock stops, and{" "}
+      <strong>Scene + Shift</strong> does nothing.
+    </p>
+    <p>
+      <strong>Auto</strong> picks the clock source for you. In order of
+      priority, it follows an analog clock on an AUX jack set to Clock in (Atom,
+      Meteor, then Cube), then MIDI USB, then MIDI-In, and otherwise runs the
+      internal clock. The other sources above stay available whenever you want
+      to force one.
     </p>
     <List>
       <li>
-        <strong>Reset Source</strong>: Select from:
-        <List>
-          <li>None</li>
-          <li>Atom</li>
-          <li>Meteor</li>
-          <li>Cube</li>
-        </List>
+        An AUX jack only counts as a clock input while it is set to{" "}
+        <em>Clock in</em>. Jacks set to <em>None</em>, <em>Reset in</em> or an
+        output mode are not followed.
+      </li>
+      <li>
+        A source takes over after a few clock pulses, or immediately on a MIDI
+        Start or Continue. A higher priority source wins, so patching a clock
+        into an AUX jack takes over from MIDI.
+      </li>
+      <li>
+        If a MIDI clock disappears without a Stop (for example a pulled cable),
+        the clock keeps running at the last tempo and passes to the next source
+        or to the internal clock. If it sends a Stop, the clock stops and that
+        source is ignored until it sends Start or Continue again.
+      </li>
+      <li>
+        If an analog clock stops, the clock stops too, as an analog clock has no
+        start or stop of its own. Start the internal clock again with{" "}
+        <strong>Scene + Shift</strong>.
+      </li>
+      <li>
+        A MIDI clock that never sent a Start never takes over the internal
+        clock, so a drum machine that streams clock all day can't hijack it. It
+        is only picked up when another source that was running the clock is
+        lost. Send a Start from the device to make it drive the clock.
       </li>
     </List>
     <p>
-      You can use these AUX jacks as reset sources even when syncing to MIDI or
-      the internal clock.
+      A <strong>reset</strong> input is an AUX jack set to <em>Reset in</em>. A
+      pulse on it resets the clock, whatever the clock source is.
     </p>
     <List>
       <li>
@@ -360,8 +388,32 @@ export const Configurator = () => (
 
     <H4 id="settings-aux">AUX Jacks</H4>
     <p>
-      Configure AUX jacks as <strong>clock outputs</strong> or{" "}
-      <strong>reset outputs</strong>.
+      Configure AUX jacks as <strong>clock outputs</strong>,{" "}
+      <strong>reset outputs</strong>, <strong>run gate outputs</strong>,{" "}
+      <strong>run gate inputs</strong>, <strong>clock inputs</strong> or{" "}
+      <strong>reset inputs</strong>.
+    </p>
+    <p>
+      A clock input listens for an analog clock at the PPQN you choose under it.
+      It is what the <strong>Analog</strong> and <strong>Auto</strong> clock
+      sources follow. A reset input resets the clock on every pulse.
+    </p>
+    <p>
+      A run gate output is high while the clock is running and low while it is
+      stopped. With the internal clock and with MIDI clock, it goes high on
+      Start or Continue and low on Stop. On Start it rises at the same moment as
+      the reset pulse, and the first clock out follows 2 ms later, so the gate
+      can also serve as a reset trigger. With an analog clock input, it goes
+      high just before the first clock pulse comes through and low shortly after
+      the pulses stop.
+    </p>
+    <p>
+      A run gate input starts and stops the internal clock from a gate. A high
+      gate starts the clock from the beginning, as with Start, and a low gate
+      stops it. It does the same as <strong>Scene + Shift</strong>, so it only
+      controls the internal clock and is ignored while the clock source is MIDI
+      or an analog clock. The clock follows the gate level when the mode is set
+      and at power-up.
     </p>
     <p>
       <strong>Available clock output resolutions:</strong>
@@ -500,6 +552,19 @@ export const Configurator = () => (
             fader position as you move it, providing a smooth transition.
           </li>
         </List>
+      </li>
+      <li>
+        <strong>Save scale &amp; tonic in scenes</strong>: When enabled, saving
+        a scene also stores the quantizer <strong>scale and root note</strong>,
+        and recalling the scene restores them. Off by default.
+      </li>
+      <li>
+        <strong>Save tempo &amp; swing in scenes</strong>: When enabled, saving
+        a scene also stores the internal <strong>BPM and swing</strong>, and
+        recalling the scene restores them. BPM is stored as a whole number. Off
+        by default.
+        <br />A scene only restores what was enabled when it was saved, and
+        scenes without a stored value leave the setting unchanged.
       </li>
     </List>
 

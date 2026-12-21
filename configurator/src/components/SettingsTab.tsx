@@ -39,6 +39,9 @@ export interface Inputs {
   auxAtomDiv?: ClockDivision["tag"];
   auxMeteorDiv?: ClockDivision["tag"];
   auxCubeDiv?: ClockDivision["tag"];
+  auxAtomPpqn?: number;
+  auxMeteorPpqn?: number;
+  auxCubePpqn?: number;
   clockSrc: ClockSrc["tag"];
   extPpqn: number;
   i2cMode: I2cMode["tag"];
@@ -49,6 +52,8 @@ export interface Inputs {
   quantizerKey: Key["tag"];
   quantizerTonic: Note["tag"];
   takeoverMode: latch.TakeoverMode["tag"];
+  sceneScale: boolean;
+  sceneClock: boolean;
   // MIDI USB
   midiUsbMode: MidiOutMode["tag"];
   midiUsbSendClock: boolean;
@@ -106,11 +111,17 @@ const SettingsForm = ({ config }: SettingsFormProps) => {
       auxMeteor: config.aux[1].tag,
       auxCube: config.aux[2].tag,
       auxAtomDiv:
-        "value" in config.aux[0] ? config.aux[0].value.tag : undefined,
+        config.aux[0].tag === "ClockOut" ? config.aux[0].value.tag : undefined,
       auxMeteorDiv:
-        "value" in config.aux[1] ? config.aux[1].value.tag : undefined,
+        config.aux[1].tag === "ClockOut" ? config.aux[1].value.tag : undefined,
       auxCubeDiv:
-        "value" in config.aux[2] ? config.aux[2].value.tag : undefined,
+        config.aux[2].tag === "ClockOut" ? config.aux[2].value.tag : undefined,
+      auxAtomPpqn:
+        config.aux[0].tag === "ClockIn" ? config.aux[0].value : undefined,
+      auxMeteorPpqn:
+        config.aux[1].tag === "ClockIn" ? config.aux[1].value : undefined,
+      auxCubePpqn:
+        config.aux[2].tag === "ClockIn" ? config.aux[2].value : undefined,
       clockSrc: config.clock.clock_src.tag,
       extPpqn: config.clock.ext_ppqn,
       resetSrc: config.clock.reset_src.tag,
@@ -121,6 +132,8 @@ const SettingsForm = ({ config }: SettingsFormProps) => {
       quantizerTonic: config.quantizer.tonic.tag,
       ledBrightness: config.led_brightness,
       takeoverMode: config.takeover_mode.tag,
+      sceneScale: config.scene_scale,
+      sceneClock: config.scene_clock,
       // MIDI USB
       midiUsbMode: midiUsb.mode,
       midiUsbSendClock: midiUsb.sendClock,
@@ -223,12 +236,19 @@ export const SettingsTab = ({ config }: Props) => {
 const buildAuxJackMode = (
   modeTag: AuxJackMode["tag"],
   divTag?: ClockDivision["tag"],
+  ppqn?: number,
 ): AuxJackMode => {
   if (modeTag === "ClockOut") {
     // Default to _24 if for some reason a division isn't provided for ClockOut mode
     return { tag: "ClockOut", value: { tag: divTag ?? "_24" } };
   }
-  return { tag: modeTag as "None" | "ResetOut" };
+  if (modeTag === "ClockIn") {
+    return { tag: "ClockIn", value: ppqn ?? 24 };
+  }
+  return {
+    tag: modeTag as
+      "None" | "ResetOut" | "RunGateOut" | "RunGateIn" | "ResetIn",
+  };
 };
 
 const buildMidiOutConfig = (
@@ -268,9 +288,21 @@ const transformFormToGlobalConfig = (
   currentConfig: GlobalConfig,
 ): GlobalConfig => {
   const auxArray = [
-    buildAuxJackMode(formValues.auxAtom, formValues.auxAtomDiv),
-    buildAuxJackMode(formValues.auxMeteor, formValues.auxMeteorDiv),
-    buildAuxJackMode(formValues.auxCube, formValues.auxCubeDiv),
+    buildAuxJackMode(
+      formValues.auxAtom,
+      formValues.auxAtomDiv,
+      formValues.auxAtomPpqn,
+    ),
+    buildAuxJackMode(
+      formValues.auxMeteor,
+      formValues.auxMeteorDiv,
+      formValues.auxMeteorPpqn,
+    ),
+    buildAuxJackMode(
+      formValues.auxCube,
+      formValues.auxCubeDiv,
+      formValues.auxCubePpqn,
+    ),
   ] as FixedLengthArray<AuxJackMode, 3>;
 
   const midiOutsArray = [
@@ -317,5 +349,7 @@ const transformFormToGlobalConfig = (
     },
     takeover_mode: { tag: formValues.takeoverMode },
     custom_voct_curves: currentConfig.custom_voct_curves,
+    scene_scale: formValues.sceneScale,
+    scene_clock: formValues.sceneClock,
   };
 };
