@@ -12,7 +12,7 @@ use portable_atomic::Ordering;
 use crate::layout::FORCE_RESPAWN_SIGNAL;
 use crate::storage::store_global_config;
 use crate::tasks::buttons::is_scene_button_pressed;
-use crate::tasks::clock::{GLOBAL_SWING, RUN_GATE_HIGH};
+use crate::tasks::clock::{AUX_MODE_CHANGED, GLOBAL_SWING, RUN_GATE_HIGH, RUN_GATE_IN};
 use crate::tasks::input_handlers::{show_config_top_leds, show_scale_keyboard};
 use crate::tasks::leds::LED_BRIGHTNESS;
 use crate::tasks::max::{MaxCmd, MAX_CHANNEL};
@@ -157,6 +157,16 @@ pub async fn start_global_config(spawner: &Spawner) {
 
 pub(crate) async fn set_aux_config(aux_port: usize, aux_jack_mode: &AuxJackMode) {
     let port = Port::try_from(17 + aux_port).unwrap();
+    // Tell the jack's pin loop what the jack is (a run input is read by the
+    // pin loop, not driven through the MAX). Leaving the run input is
+    // announced first, so the loop stops reading before the MAX starts
+    // driving the jack. Entering it is announced after the port was made
+    // high-Z, below, so the loop never reads its own output level.
+    let is_run_in = matches!(aux_jack_mode, AuxJackMode::RunGateIn);
+    if !is_run_in {
+        RUN_GATE_IN[aux_port].store(false, Ordering::Relaxed);
+        AUX_MODE_CHANGED[aux_port].signal(());
+    }
     match aux_jack_mode {
         AuxJackMode::ClockOut(_) | AuxJackMode::ResetOut => {
             MAX_CHANNEL
@@ -184,7 +194,11 @@ pub(crate) async fn set_aux_config(aux_port: usize, aux_jack_mode: &AuxJackMode)
             };
             MAX_CHANNEL.send(level).await;
         }
-        AuxJackMode::None => {
+        // High-Z, so the jack's GPIO pin hears the incoming gate.
+        AuxJackMode::None
+        | AuxJackMode::ClockIn(_)
+        | AuxJackMode::ResetIn
+        | AuxJackMode::RunGateIn => {
             MAX_CHANNEL
                 .send(MaxCmd::ConfigurePort {
                     port,
@@ -193,6 +207,10 @@ pub(crate) async fn set_aux_config(aux_port: usize, aux_jack_mode: &AuxJackMode)
                 })
                 .await;
         }
+    }
+    if is_run_in {
+        RUN_GATE_IN[aux_port].store(true, Ordering::Relaxed);
+        AUX_MODE_CHANGED[aux_port].signal(());
     }
 }
 

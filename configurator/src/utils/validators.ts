@@ -189,7 +189,7 @@ export const defaultGlobalConfig: GlobalConfig = {
     { tag: "None" },
   ],
   clock: {
-    clock_src: { tag: "Internal" },
+    clock_src: { tag: "Auto" },
     ext_ppqn: 24,
     reset_src: { tag: "None" },
     internal_bpm: 120.0,

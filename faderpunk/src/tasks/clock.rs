@@ -110,6 +110,14 @@ pub static CLOCK_RUNNING: AtomicBool = AtomicBool::new(true);
 /// the right level.
 pub static RUN_GATE_HIGH: AtomicBool = AtomicBool::new(false);
 
+/// Aux jacks (0=Atom, 1=Meteor, 2=Cube) in `RunGateIn` mode. Set by
+/// `set_aux_config`, read by the jack's pin loop.
+pub static RUN_GATE_IN: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+/// Signalled whenever an Aux jack's mode is (re)applied, so its pin loop
+/// re-reads `RUN_GATE_IN` and, for a run input, re-syncs to the gate level.
+pub static AUX_MODE_CHANGED: [Signal<CriticalSectionRawMutex, ()>; 3] =
+    [const { Signal::new() }; 3];
+
 pub static CLOCK_IN_CHANNEL: Channel<ThreadModeRawMutex, ClockInEvent, 16> = Channel::new();
 pub static TRANSPORT_CMD_CHANNEL: Channel<ThreadModeRawMutex, TransportCmd, 8> = Channel::new();
 
@@ -306,28 +314,60 @@ fn ext_tick_duration(pulse_period: Duration, ext_ppqn: u8) -> Duration {
     }
 }
 
-/// Whether `Auto` may follow `src`. An Aux jack that is configured as an
-/// output can't be a clock input (it would hear its own pulses), and the
-/// jack used as the reset source is not a clock either.
+/// `Auto` and `Analog` pick their source among several; the other clock
+/// sources are one fixed input.
+fn selects_source(configured: ClockSrc) -> bool {
+    matches!(configured, ClockSrc::Auto | ClockSrc::Analog)
+}
+
+/// Index of the Aux jack behind an analog clock source tag.
+fn aux_index(src: ClockSrc) -> Option<usize> {
+    match src {
+        ClockSrc::Atom => Some(0),
+        ClockSrc::Meteor => Some(1),
+        ClockSrc::Cube => Some(2),
+        _ => None,
+    }
+}
+
+/// PPQN of the analog clock on the Aux jack behind `src`: the one set on the
+/// jack's Clock in mode, 24 (straight passthrough) for anything else.
+fn jack_ppqn(config: &GlobalConfig, src: ClockSrc) -> u8 {
+    match aux_index(src).map(|i| &config.aux[i]) {
+        Some(AuxJackMode::ClockIn(ppqn)) => *ppqn,
+        _ => INTERNAL_PPQN,
+    }
+}
+
+/// Whether the Aux jack behind `src` is set to Reset in.
+fn is_reset_jack(config: &GlobalConfig, src: ClockSrc) -> bool {
+    aux_index(src).is_some_and(|i| matches!(config.aux[i], AuxJackMode::ResetIn))
+}
+
+/// Whether `Auto` / `Analog` may follow `src`. Only an Aux jack set to Clock
+/// in is a clock input (an output would hear its own pulses). `Analog` never
+/// follows MIDI.
 fn auto_available(config: &GlobalConfig, src: ClockSrc) -> bool {
-    let jack_free = |i: usize| config.aux[i] == AuxJackMode::None;
-    let usable = match src {
-        ClockSrc::Atom => jack_free(0),
-        ClockSrc::Meteor => jack_free(1),
-        ClockSrc::Cube => jack_free(2),
-        ClockSrc::MidiUsb | ClockSrc::MidiIn => true,
+    match src {
+        ClockSrc::Atom | ClockSrc::Meteor | ClockSrc::Cube => is_clock_in_jack(config, src),
+        ClockSrc::MidiUsb | ClockSrc::MidiIn => config.clock.clock_src != ClockSrc::Analog,
         _ => false,
-    };
-    usable && ClockSrc::from(config.clock.reset_src) != src
+    }
+}
+
+/// Whether the Aux jack behind `src` is set to Clock in.
+fn is_clock_in_jack(config: &GlobalConfig, src: ClockSrc) -> bool {
+    aux_index(src).is_some_and(|i| matches!(config.aux[i], AuxJackMode::ClockIn(_)))
 }
 
 /// Whether the gatekeeper takes clock events tagged `source` under the
-/// configured clock source. `Auto` takes every source it can switch between.
+/// configured clock source. `Auto` takes every source it can switch between,
+/// `Analog` the analog ones.
 fn gatekeeper_accepts(configured: ClockSrc, source: ClockSrc) -> bool {
-    if configured == ClockSrc::Auto {
-        source == ClockSrc::Internal || auto_clock::is_candidate(source)
-    } else {
-        source == configured
+    match configured {
+        ClockSrc::Auto => source == ClockSrc::Internal || auto_clock::is_candidate(source),
+        ClockSrc::Analog => source == ClockSrc::Internal || auto_clock::is_analog(source),
+        _ => source == configured,
     }
 }
 
@@ -337,17 +377,80 @@ pub async fn start_clock(spawner: &Spawner, aux_inputs: AuxInputs) {
     spawner.spawn(metronome()).unwrap();
 }
 
+/// Settling time before the level of a run gate is read after an edge.
+const RUN_GATE_IN_DEBOUNCE_MS: u64 = 2;
+
+/// Time the MAX needs to turn a jack from an output into a high-Z input,
+/// waited before the first level read after a mode change. Tune on hardware.
+const RUN_GATE_IN_SETTLE_MS: u64 = 20;
+
+/// Pin loop of one Aux jack: clock pulses, or, when the jack is in `RunGateIn`
+/// mode, Start / Stop following the gate. Returns only through cancellation
+/// (by the caller's select), like the loop it replaces.
 pub(crate) async fn make_ext_clock_loop(pin: &mut Input<'_>, clock_src: ClockSrc) {
     let sender = SYNC_ENGINE_CHANNEL.sender();
+    let idx = match clock_src {
+        ClockSrc::Atom => 0,
+        ClockSrc::Meteor => 1,
+        _ => 2,
+    };
     loop {
-        pin.wait_for_falling_edge().await;
-        pin.wait_for_low().await;
-        sender
-            .send(SyncEngineEvent::Pulse {
-                source: clock_src,
-                timestamp: Instant::now(),
-            })
+        if RUN_GATE_IN[idx].load(Ordering::Relaxed) {
+            // The inputs are inverted: a high gate at the jack pulls the pin
+            // low, as for a clock pulse.
+            let mut last: Option<bool> = None;
+            // The MAX port may still be driving the jack as an output when
+            // the mode changes (or at boot): let it go high-Z before the
+            // first read, or the jack's own level would be taken for a gate.
+            Timer::after_millis(RUN_GATE_IN_SETTLE_MS).await;
+            loop {
+                let run = pin.is_low();
+                if last != Some(run) {
+                    last = Some(run);
+                    let cmd = if run {
+                        TransportCmd::Start
+                    } else {
+                        TransportCmd::Stop
+                    };
+                    TRANSPORT_CMD_CHANNEL.send(cmd).await;
+                    // The send can wait on a full channel: read the level
+                    // again before waiting for an edge, or one that happened
+                    // meanwhile would be lost.
+                    continue;
+                }
+                match select(pin.wait_for_any_edge(), AUX_MODE_CHANGED[idx].wait()).await {
+                    Either::First(_) => {
+                        Timer::after_millis(RUN_GATE_IN_DEBOUNCE_MS).await;
+                    }
+                    Either::Second(_) => {
+                        if !RUN_GATE_IN[idx].load(Ordering::Relaxed) {
+                            break;
+                        }
+                        // Mode re-applied: settle, then act on the level as
+                        // it is now.
+                        Timer::after_millis(RUN_GATE_IN_SETTLE_MS).await;
+                        last = None;
+                    }
+                }
+            }
+        } else {
+            select(
+                async {
+                    loop {
+                        pin.wait_for_falling_edge().await;
+                        pin.wait_for_low().await;
+                        sender
+                            .send(SyncEngineEvent::Pulse {
+                                source: clock_src,
+                                timestamp: Instant::now(),
+                            })
+                            .await;
+                    }
+                },
+                AUX_MODE_CHANGED[idx].wait(),
+            )
             .await;
+        }
     }
 }
 
@@ -516,7 +619,7 @@ async fn run_clock_gatekeeper() {
                     | ClockInEvent::Continue(s) => {
                         (gatekeeper_accepts(config.clock.clock_src, s), s)
                     }
-                    ClockInEvent::Reset(s) => (s == config.clock.reset_src.into(), s),
+                    ClockInEvent::Reset(s) => (is_reset_jack(&config, s), s),
                 };
 
                 if !is_active {
@@ -549,7 +652,7 @@ async fn run_clock_gatekeeper() {
                 let midi_target = MidiOut(midi_targets);
                 let should_send_midi = midi_targets.iter().any(|&t| t);
 
-                let auto = config.clock.clock_src == ClockSrc::Auto;
+                let auto = selects_source(config.clock.clock_src);
 
                 // Process the event
                 let mut midi_rt_event: Option<SystemRealtime> = None;
@@ -721,7 +824,7 @@ async fn run_unified_clock_engine() {
     // The source that actually drives the clock. Equal to the configured
     // source, except under `Auto`, where it is whichever source `auto` picked
     // (`Internal` when none is live).
-    let mut active_src = if config.clock.clock_src == ClockSrc::Auto {
+    let mut active_src = if selects_source(config.clock.clock_src) {
         ClockSrc::Internal
     } else {
         config.clock.clock_src
@@ -748,7 +851,7 @@ async fn run_unified_clock_engine() {
                 if old_src != ClockSrc::Internal && is_running {
                     if let (Some(lp), Some(period)) = (last_pulse, measured_ext_period) {
                         let old_ppqn = if auto_clock::is_analog(old_src) {
-                            effective_ppqn(config.clock.ext_ppqn)
+                            effective_ppqn(jack_ppqn(&config, old_src))
                         } else {
                             INTERNAL_PPQN
                         };
@@ -830,6 +933,15 @@ async fn run_unified_clock_engine() {
                     // that is followed by silence): start its liveness
                     // deadline now, from the cold timeout.
                     next_tick_at = Instant::now() + ext_watchdog(true, new_src, None);
+                } else {
+                    // Run gate inputs were ignored while an external source
+                    // drove the clock: the internal clock follows the gate
+                    // again, so have each one report its level once more.
+                    for (flag, changed) in RUN_GATE_IN.iter().zip(AUX_MODE_CHANGED.iter()) {
+                        if flag.load(Ordering::Relaxed) {
+                            changed.signal(());
+                        }
+                    }
                 }
             }
         }};
@@ -849,7 +961,7 @@ async fn run_unified_clock_engine() {
         // - External + running: earliest of watchdog (`next_tick_at`) and the
         //   front of the pending-emission queue
         // - Otherwise: pend forever
-        let is_auto = config.clock.clock_src == ClockSrc::Auto;
+        let is_auto = selects_source(config.clock.clock_src);
         let timer_fut = async {
             // Under Auto the liveness watchdog also runs while stopped, or a
             // dead MIDI source would keep the internal clock locked out.
@@ -896,7 +1008,7 @@ async fn run_unified_clock_engine() {
                     ext_pulse_div_count = 0;
                     window_predicted = false;
                     auto.reset();
-                    active_src = if new_config.clock.clock_src == ClockSrc::Auto {
+                    active_src = if selects_source(new_config.clock.clock_src) {
                         ClockSrc::Internal
                     } else {
                         new_config.clock.clock_src
@@ -943,7 +1055,7 @@ async fn run_unified_clock_engine() {
                                 new_config.clock.swing_amount,
                             );
                     }
-                } else if config.clock.ext_ppqn != new_config.clock.ext_ppqn {
+                } else if jack_ppqn(&config, active_src) != jack_ppqn(&new_config, active_src) {
                     // External PPQN changed on the same source: drop scheduled
                     // emissions and re-anchor the phase counters. The measured
                     // pulse period stays valid — only its meaning in 24-PPQN
@@ -957,9 +1069,10 @@ async fn run_unified_clock_engine() {
             }
 
             // Arm 2: Transport commands from UI (only effective for internal clock;
-            // under Auto, only while no external source is driving the clock)
+            // under Auto, only while no external source is driving the clock;
+            // never under Analog, where the pulses are the transport)
             Either4::Second(cmd) => {
-                if active_src != ClockSrc::Internal {
+                if active_src != ClockSrc::Internal || config.clock.clock_src == ClockSrc::Analog {
                     continue;
                 }
 
@@ -1087,8 +1200,7 @@ async fn run_unified_clock_engine() {
                 }
                 SyncEngineEvent::Pulse { source, timestamp } => {
                     // Check if this pulse is from the reset source
-                    let reset_src: ClockSrc = config.clock.reset_src.into();
-                    if source == reset_src && reset_src != ClockSrc::None {
+                    if is_reset_jack(&config, source) {
                         clock_in_sender.send(ClockInEvent::Reset(source)).await;
                         pending_emissions.clear();
                         tick_in_window = 0;
@@ -1171,7 +1283,7 @@ async fn run_unified_clock_engine() {
                     // MIDI TimingClock is 24 PPQN by definition; the configured
                     // external PPQN only applies to the analog inputs.
                     let ext_ppqn = if is_analog {
-                        effective_ppqn(config.clock.ext_ppqn)
+                        effective_ppqn(jack_ppqn(&config, source))
                     } else {
                         INTERNAL_PPQN
                     };
