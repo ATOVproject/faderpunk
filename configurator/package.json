@@ -37,7 +37,7 @@
     "@heroui/tooltip": "^2.2.29",
     "@types/w3c-web-usb": "^1.0.14",
     "classnames": "^2.5.1",
-    "framer-motion": "^14.6.0",
+    "framer-motion": "^15.0.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-hook-form": "^7.93.0",
