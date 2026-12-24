@@ -12,7 +12,8 @@
 //!   be irregular or slow.
 //! - A live source becomes *eligible* after a few consecutive pulses (so a
 //!   bumped cable or a stray burst doesn't steal the clock), or at once on a
-//!   MIDI Start / Continue.
+//!   MIDI Start / Continue. While the clock is stopped the engine also claims
+//!   an analog input on its first pulse, so the downbeat is not lost.
 //! - A MIDI source that sent Stop is ignored until its next Start / Continue.
 //!   Otherwise a stopped host that keeps streaming clock would lock the
 //!   internal clock out.
