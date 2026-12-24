@@ -786,7 +786,10 @@ async fn run_unified_clock_engine() {
 
     let config = config_receiver.get().await;
     let mut is_running = false;
-    set_running(&mut is_running, is_clock_running().await);
+    // Under Analog the pulses are the transport: a saved run state must not
+    // start the internal clock, which nothing could then stop.
+    let restore_running = is_clock_running().await && config.clock.clock_src != ClockSrc::Analog;
+    set_running(&mut is_running, restore_running);
     let mut current_tick_duration = bpm_to_clock_duration(config.clock.internal_bpm, INTERNAL_PPQN);
     // `window_start_at` is the (unswung) time of tick 0 of the current swing
     // window. For internal, it replaces the old per-tick `last_tick_at` — the
@@ -1214,6 +1217,12 @@ async fn run_unified_clock_engine() {
                         let now_us = timestamp.as_micros();
                         if !auto_available(&config, source) || !auto.on_pulse(source, now_us) {
                             continue;
+                        }
+                        // With the clock stopped there is nothing to protect
+                        // from stray edges, and every pulse not followed puts
+                        // the downbeat that much late: take the first one.
+                        if auto_clock::is_analog(source) && !is_running {
+                            auto.claim(source, now_us);
                         }
                         let current = (active_src != ClockSrc::Internal).then_some(active_src);
                         let ext_running = is_running && active_src != ClockSrc::Internal;
